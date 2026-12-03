@@ -724,14 +724,34 @@ enum AgentProcessFinder {
         return processes
     }
 
-    private static func bundledCodexProcessRole(pid: pid_t, executablePath path: String) -> CodexProcessRole? {
-        let parent = ProcessTable.parentPid(of: pid)
+    /// Codex's app-server daemon (`CLIProcessResolver.isCodexAppServerDaemon`).
+    /// A Codex process whose arguments can't be read counts as one: it could
+    /// be, and the daemon must never be signalled.
+    static func isCodexAppServerDaemon(
+        _ pid: pid_t,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        guard let path = executablePath(pid),
+              CLIProcessResolver.sourceMatchesExecutablePath(path, source: "codex") else { return false }
+        guard let args = arguments(pid) else { return true }
+        return CLIProcessResolver.isCodexAppServerDaemon(arguments: args)
+    }
+
+    static func bundledCodexProcessRole(
+        pid: pid_t,
+        executablePath path: String,
+        parentPid: (pid_t) -> pid_t? = { ProcessTable.parentPid(of: $0) },
+        parentExecutablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> CodexProcessRole? {
+        let parent = parentPid(pid)
         // CodeIsland's own app-server client runs this binary too, from `/`;
         // as a session process it would claim every CLI rollout.
         if parent == getpid() { return nil }
 
-        var ancestry = [ProcessAncestor(pid: pid, executablePath: path, arguments: ProcessTable.getProcessArgs(pid) ?? [])]
-        if let parent, let parentPath = ProcessTable.executablePath(for: parent) {
+        var ancestry = [ProcessAncestor(pid: pid, executablePath: path, arguments: arguments(pid) ?? [])]
+        if let parent, let parentPath = parentExecutablePath(parent) {
             ancestry.append(ProcessAncestor(
                 pid: parent,
                 executablePath: parentPath,

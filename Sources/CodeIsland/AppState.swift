@@ -999,7 +999,7 @@ final class AppState {
     /// parent left (`SessionProcessMonitor.isReparentedOrphan`) is SIGTERMed.
     /// Never one running Claude Code's binary as anything but its CLI — a
     /// grep its shell ran, its terminal host or a spare worker its own
-    /// supervisor reaps — however the process came to be watched.
+    /// supervisor reaps — or the Codex daemon shared by several terminals.
     nonisolated static func shouldTerminateOrphanedProcess(
         session: SessionSnapshot?,
         pid: pid_t,
@@ -1007,6 +1007,9 @@ final class AppState {
         arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
     ) -> Bool {
         if AgentProcessFinder.isClaudeCodeNonCLIProcess(pid, executablePath: executablePath, arguments: arguments) {
+            return false
+        }
+        if AgentProcessFinder.isCodexAppServerDaemon(pid, executablePath: executablePath, arguments: arguments) {
             return false
         }
         guard let session else { return true }
@@ -3729,6 +3732,7 @@ final class AppState {
             snapshot.rexTerm = p.rexTerm
             snapshot.claudeDesktopSessionId = p.claudeDesktopSessionId
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
+            snapshot.hooksFromAppServerDaemon = p.hooksFromAppServerDaemon ?? false
             snapshot.parentSessionId = p.parentSessionId
             snapshot.lastActivity = p.lastActivity
             snapshot.statusIsUnconfirmed = p.statusIsUnconfirmed == true
