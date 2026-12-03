@@ -9,7 +9,7 @@ Keep Codex, Kiro, and other coding agents in view from the macOS menu bar. Find 
 ## What this fork adds
 
 - **Codex Desktop and CLI.** Keep Desktop conversations distinct from CLI sessions, merge duplicate cards created by the Desktop helper, and open the matching conversation from its card when CodeIsland has its thread ID.
-- **Kiro CLI v3 and credits.** Recover active turns when CodeIsland starts and keep their cards active during quiet stretches. The panel footer shows local credit usage for the last five hours and today, or account usage when Kiro's local account cache is available.
+- **Kiro CLI v3 and credits.** Kiro CLI V3 reports sessions without selecting the CodeIsland agent. Approvals can be answered on the island with Kiro CLI 3.4 or later. Recover active turns when CodeIsland starts and keep their cards active during quiet stretches. The panel footer shows local credit usage for the last five hours and today, or account usage when Kiro's local account cache is available.
 - **Terminal and app jumps.** Focus a cmux surface in its workspace or a Rex terminal block when the session provides the relevant IDs. CodeIsland also recognizes sessions hosted by T3 Code, including custom T3 Desktop bundles.
 - **A quicker session panel.** Click to expand, switch between full cards and compact rows in the header, or right-click a session to copy its path. Page through approvals and questions, and select and copy approval details.
 

@@ -140,6 +140,8 @@ public struct HookIntake {
         case verbatim
         /// Gemini CLI and Google Antigravity read `{"decision":"allow"|"deny"}`.
         case geminiDecision
+        /// Kiro CLI reads its own `hookSpecificOutput` (`KiroHookPayload`).
+        case kiroDecision
     }
 
     /// The environment variables the interpretation reads. An edge sends no
@@ -255,6 +257,14 @@ public struct HookIntake {
         // fallbacks cover hook variants and make the bridge resilient to truncated
         // passive payloads without inventing a PID-based session identifier.
         let isGrokRuntime = GrokHookForwardingPolicy.isGrokRuntime(environment: env)
+        // Kiro CLI's V3 runs CodeIsland's hook from ~/.kiro/hooks and, for a
+        // session started with `--agent codeisland`, from that agent too:
+        // the same stdin twice, and its digest lets the island keep one.
+        if KiroHookPayload.mayArriveTwice(source: sourceTag, payload: json),
+           json[CursorHookPayload.digestKey] == nil,
+           let digest = facts.stdinDigest() {
+            json[CursorHookPayload.digestKey] = digest
+        }
         if isGrokRuntime {
             if json["hookEventName"] == nil,
                let event = Self.nonEmptyString(env["GROK_HOOK_EVENT"]) {
@@ -517,7 +527,9 @@ public struct HookIntake {
         self.isPermission = isPermission
         self.isQuestion = isQuestion
         self.waitsForAnswer = waitsForAnswer
-        self.answerFormat = isGeminiBasedSource ? .geminiDecision : .verbatim
+        self.answerFormat = isGeminiBasedSource ? .geminiDecision
+            : SessionSnapshot.normalizedSupportedSource(effectiveSource ?? sourceTag) == "kiro" ? .kiroDecision
+            : .verbatim
         // Gemini prints its own approval prompt in the terminal; give it a moment
         // to show before the island's card does.
         self.deliveryDelay = isGeminiBasedSource && isPermission ? 0.25 : 0
@@ -726,6 +738,8 @@ public struct HookIntake {
                 return Data("{\"decision\":\"deny\"}".utf8)
             }
             return response
+        case .kiroDecision:
+            return KiroHookPayload.permissionAnswer(response)
         }
     }
 
