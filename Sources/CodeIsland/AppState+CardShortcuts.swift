@@ -108,6 +108,18 @@ extension AppState {
         }
     }
 
+    /// Switch from a focused approval/question card to the full session list
+    /// while leaving all pending requests queued.
+    func openSessionListFromCard() {
+        withAnimation(NotchAnimation.open) {
+            surface = .sessionList
+            cancelCompletionQueue()
+            if activeSessionId == nil {
+                activeSessionId = sessions.keys.sorted().first
+            }
+        }
+    }
+
     /// A card whose request is gone can only swallow the press; let the
     /// usual re-evaluation fold it.
     private func foldDeadCard() {

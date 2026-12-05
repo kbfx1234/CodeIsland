@@ -11,9 +11,11 @@ enum SettingsPage: String, Identifiable, Hashable {
     case appearance
     case mascots
     case sound
+    case notifications
     case shortcuts
-    case remote
     case hooks
+    case automation
+    case remote
     case buddy
     case about
 
@@ -26,9 +28,11 @@ enum SettingsPage: String, Identifiable, Hashable {
         case .appearance: return "paintbrush.fill"
         case .mascots: return "person.2.fill"
         case .sound: return "speaker.wave.2.fill"
+        case .notifications: return "bell.badge.fill"
         case .shortcuts: return "command.circle.fill"
-        case .remote: return "network"
         case .hooks: return "link.circle.fill"
+        case .automation: return "bolt.shield.fill"
+        case .remote: return "network"
         case .buddy: return "dot.radiowaves.left.and.right"
         case .about: return "info.circle.fill"
         }
@@ -41,9 +45,11 @@ enum SettingsPage: String, Identifiable, Hashable {
         case .appearance: return .blue
         case .mascots: return .pink
         case .sound: return .green
+        case .notifications: return .orange
         case .shortcuts: return .indigo
-        case .remote: return .mint
         case .hooks: return .purple
+        case .automation: return .teal
+        case .remote: return .mint
         case .buddy: return .red
         case .about: return .cyan
         }
@@ -51,13 +57,14 @@ enum SettingsPage: String, Identifiable, Hashable {
 }
 
 private struct SidebarGroup: Hashable {
-    let title: String?
+    let titleKey: String?
     let pages: [SettingsPage]
 }
 
 private let sidebarGroups: [SidebarGroup] = [
-    SidebarGroup(title: nil, pages: [.general, .behavior, .appearance, .mascots, .sound, .shortcuts]),
-    SidebarGroup(title: "CodeIsland", pages: [.remote, .hooks, .buddy, .about]),
+    SidebarGroup(titleKey: "settings_group_basics", pages: [.general, .behavior, .appearance, .mascots, .shortcuts]),
+    SidebarGroup(titleKey: "settings_group_integrations", pages: [.sound, .notifications, .hooks, .automation, .remote, .buddy]),
+    SidebarGroup(titleKey: "settings_group_system", pages: [.about]),
 ]
 
 // MARK: - Main View
@@ -77,21 +84,21 @@ struct SettingsView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $selectedPage) {
-                ForEach(sidebarGroups, id: \.title) { group in
+                ForEach(sidebarGroups, id: \.titleKey) { group in
                     Section {
                         ForEach(group.pages) { page in
                             SidebarRow(page: page)
                                 .tag(page)
                         }
                     } header: {
-                        if let title = group.title {
-                            Text(title)
+                        if let titleKey = group.titleKey {
+                            Text(l10n[titleKey])
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(200)
+            .navigationSplitViewColumnWidth(204)
         } detail: {
             Group {
                 switch selectedPage {
@@ -100,9 +107,11 @@ struct SettingsView: View {
                 case .appearance: AppearancePage()
                 case .mascots: MascotsPage()
                 case .sound: SoundPage()
+                case .notifications: NotificationsPage()
                 case .shortcuts: ShortcutsPage()
-                case .remote: RemoteHostsPage()
                 case .hooks: HooksPage(appState: appState)
+                case .automation: AutomationPage()
+                case .remote: RemoteHostsPage()
                 case .buddy: BuddyPage()
                 case .about: AboutPage()
                 }
@@ -452,13 +461,6 @@ private struct BehaviorPage: View {
     @AppStorage(SettingsKey.sessionTimeout) private var sessionTimeout = SettingsDefaults.sessionTimeout
     @AppStorage(SettingsKey.rotationInterval) private var rotationInterval = SettingsDefaults.rotationInterval
     @AppStorage(SettingsKey.maxToolHistory) private var maxToolHistory = SettingsDefaults.maxToolHistory
-    @AppStorage(SettingsKey.autoApproveTools) private var autoApproveRaw: String = SettingsDefaults.autoApproveTools
-    @AppStorage(SettingsKey.autoApproveSources) private var autoApproveSources: String = SettingsDefaults.autoApproveSources
-    @AppStorage(SettingsKey.excludedHookCwdSubstrings) private var excludedHookCwdSubstrings: String = SettingsDefaults.excludedHookCwdSubstrings
-    @AppStorage(SettingsKey.claudeConfigDir) private var claudeConfigDir: String = SettingsDefaults.claudeConfigDir
-    @AppStorage(SettingsKey.webhookEnabled) private var webhookEnabled: Bool = SettingsDefaults.webhookEnabled
-    @AppStorage(SettingsKey.webhookURL) private var webhookURL: String = SettingsDefaults.webhookURL
-    @AppStorage(SettingsKey.webhookEventFilter) private var webhookEventFilter: String = SettingsDefaults.webhookEventFilter
 
     private var pluginSessionModeBinding: Binding<String> {
         Binding(
@@ -467,17 +469,6 @@ private struct BehaviorPage: View {
                 guard pluginSessionMode != newMode else { return }
                 pluginSessionMode = newMode
                 appState?.applyCurrentPluginSessionMode()
-            }
-        )
-    }
-
-    private func autoApproveBinding(for name: String) -> Binding<Bool> {
-        Binding(
-            get: { autoApproveRaw.split(separator: ",").contains(Substring(name)) },
-            set: { isOn in
-                var set = Set(autoApproveRaw.split(separator: ",").map(String.init))
-                if isOn { set.insert(name) } else { set.remove(name) }
-                autoApproveRaw = set.sorted().joined(separator: ",")
             }
         )
     }
@@ -598,84 +589,6 @@ private struct BehaviorPage: View {
                 }
             }
 
-            Section(l10n["auto_approve_tools"]) {
-                Text(l10n["auto_approve_tools_desc"])
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(SettingsManager.allAutoApproveTools, id: \.name) { tool in
-                    Toggle(isOn: autoApproveBinding(for: tool.name)) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tool.name)
-                                .font(.system(size: 12, design: .monospaced))
-                            Text(l10n["auto_approve_\(tool.name)"])
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(l10n["auto_approve_sources"])
-                        .font(.system(size: 12, weight: .medium))
-                    Text(l10n["auto_approve_sources_desc"])
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        l10n["auto_approve_sources_placeholder"],
-                        text: $autoApproveSources
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                }
-            }
-
-            Section(l10n["claude_config_dir_title"]) {
-                Text(l10n["claude_config_dir_desc"])
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField(l10n["claude_config_dir_placeholder"], text: $claudeConfigDir)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                Text(String(format: l10n["claude_config_dir_resolved"],
-                            ClaudeConfigPaths.displayPath(ClaudeConfigPaths.configDir())))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Text(l10n["extra_config_dirs_more_hint"])
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-
-            Section(l10n["excluded_hook_cwd_title"]) {
-                Text(l10n["excluded_hook_cwd_desc"])
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField(l10n["excluded_hook_cwd_placeholder"], text: $excludedHookCwdSubstrings)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-            }
-
-            Section(l10n["webhook_title"]) {
-                Text(l10n["webhook_desc"])
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle(l10n["webhook_enable"], isOn: $webhookEnabled)
-                if webhookEnabled {
-                    TextField(l10n["webhook_url_placeholder"], text: $webhookURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                        .autocorrectionDisabled(true)
-                    TextField(l10n["webhook_filter_placeholder"], text: $webhookEventFilter)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                        .autocorrectionDisabled(true)
-                    Text(l10n["webhook_filter_hint"])
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            PushNotificationsSection()
-
             Section(l10n["sessions"]) {
                 Picker(selection: $sessionTimeout) {
                     Text(l10n["no_cleanup"]).tag(0)
@@ -712,6 +625,124 @@ private struct BehaviorPage: View {
                 } label: {
                     Text(l10n["plugin_session_mode"])
                     Text(l10n["plugin_session_mode_desc"])
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Automation & Filtering Page
+
+private struct AutomationPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.autoApproveTools) private var autoApproveRaw: String = SettingsDefaults.autoApproveTools
+    @AppStorage(SettingsKey.autoApproveSources) private var autoApproveSources: String = SettingsDefaults.autoApproveSources
+    @AppStorage(SettingsKey.excludedHookCwdSubstrings) private var excludedHookCwdSubstrings: String = SettingsDefaults.excludedHookCwdSubstrings
+    @AppStorage(SettingsKey.claudeConfigDir) private var claudeConfigDir: String = SettingsDefaults.claudeConfigDir
+
+    private func autoApproveBinding(for name: String) -> Binding<Bool> {
+        Binding(
+            get: { autoApproveRaw.split(separator: ",").contains(Substring(name)) },
+            set: { isOn in
+                var set = Set(autoApproveRaw.split(separator: ",").map(String.init))
+                if isOn { set.insert(name) } else { set.remove(name) }
+                autoApproveRaw = set.sorted().joined(separator: ",")
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(l10n["auto_approve_tools"]) {
+                Text(l10n["auto_approve_tools_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(SettingsManager.allAutoApproveTools, id: \.name) { tool in
+                    Toggle(isOn: autoApproveBinding(for: tool.name)) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(tool.name)
+                                .font(.system(size: 12, design: .monospaced))
+                            Text(l10n["auto_approve_\(tool.name)"])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l10n["auto_approve_sources"])
+                        .font(.system(size: 12, weight: .medium))
+                    Text(l10n["auto_approve_sources_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        l10n["auto_approve_sources_placeholder"],
+                        text: $autoApproveSources
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                }
+            }
+
+            Section(l10n["excluded_hook_cwd_title"]) {
+                Text(l10n["excluded_hook_cwd_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(l10n["excluded_hook_cwd_placeholder"], text: $excludedHookCwdSubstrings)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+            }
+
+            Section(l10n["claude_config_dir_title"]) {
+                Text(l10n["claude_config_dir_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(l10n["claude_config_dir_placeholder"], text: $claudeConfigDir)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                Text(String(format: l10n["claude_config_dir_resolved"],
+                            ClaudeConfigPaths.displayPath(ClaudeConfigPaths.configDir())))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text(l10n["extra_config_dirs_more_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Notifications (Push & Webhook) Page
+
+private struct NotificationsPage: View {
+    @ObservedObject private var l10n = L10n.shared
+    @AppStorage(SettingsKey.webhookEnabled) private var webhookEnabled: Bool = SettingsDefaults.webhookEnabled
+    @AppStorage(SettingsKey.webhookURL) private var webhookURL: String = SettingsDefaults.webhookURL
+    @AppStorage(SettingsKey.webhookEventFilter) private var webhookEventFilter: String = SettingsDefaults.webhookEventFilter
+
+    var body: some View {
+        Form {
+            PushNotificationsSection()
+
+            Section(l10n["webhook_title"]) {
+                Text(l10n["webhook_desc"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(l10n["webhook_enable"], isOn: $webhookEnabled)
+                if webhookEnabled {
+                    TextField(l10n["webhook_url_placeholder"], text: $webhookURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .autocorrectionDisabled(true)
+                    TextField(l10n["webhook_filter_placeholder"], text: $webhookEventFilter)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .autocorrectionDisabled(true)
+                    Text(l10n["webhook_filter_hint"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -1380,7 +1411,12 @@ private struct AppearancePage: View {
                     fontSize: contentFontSize,
                     lineLimit: aiMessageLines,
                     showDetails: showAgentDetails,
-                    density: sessionListDensityBinding.wrappedValue
+                    density: sessionListDensityBinding.wrappedValue,
+                    showProjectName: showProjectName,
+                    showGitBranch: showGitBranch,
+                    showTaskProgress: showTaskProgress,
+                    showSessionRecap: showSessionRecap,
+                    showModelLabel: showModelLabel
                 )
             }
 
@@ -1544,6 +1580,11 @@ private struct AppearancePreview: View {
     let lineLimit: Int
     let showDetails: Bool
     var density: SessionListDensity = .comfortable
+    var showProjectName: Bool = true
+    var showGitBranch: Bool = true
+    var showTaskProgress: Bool = true
+    var showSessionRecap: Bool = false
+    var showModelLabel: Bool = false
 
     private var fs: CGFloat { CGFloat(fontSize) }
     private let status = SessionCardStatus.working
@@ -1552,6 +1593,18 @@ private struct AppearancePreview: View {
         - token refresh was **skipping the expiry check**
         - stale sessions were never invalidated
         """
+    private static let sampleTasks = AgentTaskList(
+        items: [
+            AgentTaskItem(id: "1", title: "Inspect auth token flow", status: .completed),
+            AgentTaskItem(id: "2", title: "Fix expiry guard", activeForm: "Fixing expiry guard", status: .inProgress),
+            AgentTaskItem(id: "3", title: "Add regression tests", status: .pending),
+        ],
+        completedAt: nil
+    )
+
+    private var headlineText: String {
+        showProjectName ? "my-project" : "Fix auth expiry"
+    }
 
     var body: some View {
         Group {
@@ -1569,11 +1622,20 @@ private struct AppearancePreview: View {
                     .frame(width: 3)
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+            )
         )
-        .animation(.easeInOut(duration: 0.25), value: fontSize)
-        .animation(.easeInOut(duration: 0.25), value: lineLimit)
-        .animation(.easeInOut(duration: 0.25), value: showDetails)
-        .animation(.easeInOut(duration: 0.25), value: density)
+        .animation(.easeInOut(duration: 0.2), value: fontSize)
+        .animation(.easeInOut(duration: 0.2), value: lineLimit)
+        .animation(.easeInOut(duration: 0.2), value: showDetails)
+        .animation(.easeInOut(duration: 0.2), value: density)
+        .animation(.easeInOut(duration: 0.2), value: showProjectName)
+        .animation(.easeInOut(duration: 0.2), value: showGitBranch)
+        .animation(.easeInOut(duration: 0.2), value: showTaskProgress)
+        .animation(.easeInOut(duration: 0.2), value: showSessionRecap)
+        .animation(.easeInOut(duration: 0.2), value: showModelLabel)
     }
 
     /// The session card as the list draws it (Comfortable).
@@ -1596,16 +1658,39 @@ private struct AppearancePreview: View {
                 // Header
                 HStack(spacing: 6) {
                     SessionStatusChip(status: status, fontSize: SessionStatusChip.fontSize(content: fs))
-                    Text("my-project")
+                    Text(headlineText)
                         .font(.system(size: fs + 2, weight: .bold, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
+                    if showGitBranch {
+                        HStack(spacing: 2) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: max(fs - 1, 8), weight: .semibold))
+                            Text("fix/auth")
+                                .font(.system(size: fs, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white.opacity(0.65))
+                    }
                     Spacer()
+                    if showModelLabel {
+                        Text("Sonnet 4.6")
+                            .font(.system(size: max(9, fs - 1.5), weight: .medium, design: .monospaced))
+                            .foregroundStyle(SessionMetadataStyle.modelTagColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(SessionMetadataStyle.modelTagColor.opacity(0.14)))
+                    }
                     Text("3m")
                         .font(.system(size: max(9, fs - 1.5), weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.7))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.08)))
+                }
+
+                if showTaskProgress {
+                    AgentTaskProgressView(tasks: Self.sampleTasks, fontSize: fs, agentIsIdle: false)
                 }
 
                 // Chat
@@ -1630,6 +1715,16 @@ private struct AppearancePreview: View {
                     }
                     // The running tool
                     runningTool
+
+                    if showSessionRecap {
+                        HStack(alignment: .top, spacing: 5) {
+                            glyph(SessionGlyph.recap, color: SessionMetadataStyle.recapAccent)
+                            Text("Patched expiry check; running auth tests next.")
+                                .font(.system(size: fs, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
         }
@@ -1643,7 +1738,7 @@ private struct AppearancePreview: View {
         HStack(spacing: 8) {
             MascotView(source: "claude", status: .running, size: 18)
                 .frame(width: 22)
-            Text("my-project")
+            Text(headlineText)
                 .font(.system(size: fs, weight: .bold, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
@@ -1759,55 +1854,103 @@ private struct MascotsPage: View {
             }
 
             Section {
-                ForEach(mascotList, id: \.source) { mascot in
-                    MascotRow(
-                        name: mascot.name,
-                        source: mascot.source,
-                        desc: mascot.desc,
-                        color: mascot.color,
-                        status: previewStatus
-                    )
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                    spacing: 10
+                ) {
+                    ForEach(mascotList, id: \.source) { mascot in
+                        let isDefault = defaultSource == mascot.source
+                        MascotGridTile(
+                            name: mascot.name,
+                            source: mascot.source,
+                            desc: mascot.desc,
+                            color: mascot.color,
+                            status: previewStatus,
+                            isDefault: isDefault
+                        ) {
+                            defaultSource = mascot.source
+                            ESP32StatePublisher.shared.notifyDirty()
+                        }
+                    }
                 }
+                .padding(.vertical, 4)
+            } footer: {
+                Text(l10n["mascot_set_default_hint"])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
 }
 
-private struct MascotRow: View {
+private struct MascotGridTile: View {
     let name: String
     let source: String
     let desc: String
     let color: Color
     let status: AgentStatus
+    let isDefault: Bool
+    let onSelect: () -> Void
+    @ObservedObject private var l10n = L10n.shared
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.black)
-                    .frame(width: 56, height: 56)
-                MascotView(source: source, status: status, size: 40)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(name)
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    if let icon = cliIcon(source: source, size: 16) {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .frame(width: 16, height: 16)
-                    }
+        Button(action: onSelect) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black)
+                        .frame(width: 44, height: 44)
+                    MascotView(source: source, status: status, size: 32)
                 }
-                Text(desc)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
 
-            Spacer()
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(name)
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if let icon = cliIcon(source: source, size: 13) {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .frame(width: 13, height: 13)
+                        }
+                    }
+                    Text(desc)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 0)
+
+                if isDefault {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(color)
+                        .help(l10n["mascot_default_badge"])
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isDefault ? color.opacity(0.10) : (hovering ? Color.primary.opacity(0.06) : Color.primary.opacity(0.03)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isDefault ? color.opacity(0.65) : (hovering ? Color.primary.opacity(0.18) : Color.primary.opacity(0.07)),
+                        lineWidth: isDefault ? 1.25 : 0.75
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .padding(.vertical, 4)
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(NotchAnimation.micro) { hovering = h } }
+        .help(isDefault ? l10n["mascot_default_badge"] : l10n["mascot_set_default_hint"])
     }
 }
 

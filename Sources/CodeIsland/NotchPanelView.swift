@@ -274,18 +274,29 @@ struct NotchPanelView: View {
                     // doesn't expand the panel (smart suppress with the
                     // terminal frontmost); expanded cards show it inline.
                     .help(collapsedRecapTooltip)
-                    // With a question waiting off-screen, a click on the collapsed
-                    // bar opens its card. Otherwise the gesture is off entirely so
-                    // the bar keeps behaving exactly as before.
+                    // Clicking the collapsed bar immediately expands the island
+                    // (opening a hidden pending question if one is waiting,
+                    // otherwise opening the full session list) so users don't
+                    // have to wait out the hover delay when they intentionally click.
                     .contentShape(Rectangle())
                     .gesture(
                         TapGesture().onEnded {
                             hoverTimer?.invalidate()
                             hoverTimer = nil
-                            appState.openPendingQuestionCard()
+                            if appState.hiddenPendingQuestionSessionId != nil {
+                                appState.openPendingQuestionCard()
+                            } else {
+                                hoverPhase = .expanded
+                                withAnimation(NotchAnimation.open) {
+                                    appState.surface = .sessionList
+                                    appState.cancelCompletionQueue()
+                                    if appState.activeSessionId == nil {
+                                        appState.activeSessionId = appState.sessions.keys.sorted().first
+                                    }
+                                }
+                            }
                         },
-                        including: !shouldShowExpanded && appState.hiddenPendingQuestionSessionId != nil
-                            ? .all : .subviews
+                        including: !shouldShowExpanded ? .all : .subviews
                     )
                     // 0 means the chip isn't drawn right now (a tool name holds
                     // the slot) — keep the last width so the bar doesn't twitch.
@@ -420,14 +431,39 @@ struct NotchPanelView: View {
             .recordsCompletionCardChrome(in: cardSpace)
             .frame(width: panelWidth)
             .clipped()
-            .background(
-                NotchPanelShape(
+            .background {
+                let shape = NotchPanelShape(
                     topExtension: shouldShowExpanded ? 14 : 3,
                     bottomRadius: shouldShowExpanded ? 24 : 12,
                     minHeight: notchHeight
                 )
-                .fill(.black)
-            )
+                ZStack {
+                    shape
+                        .fill(.black)
+                        .shadow(
+                            color: shouldShowExpanded ? .black.opacity(0.45) : .clear,
+                            radius: shouldShowExpanded ? 14 : 0,
+                            y: shouldShowExpanded ? 6 : 0
+                        )
+                    if shouldShowExpanded {
+                        shape
+                            .stroke(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.0),
+                                        .init(color: .clear, location: 0.14),
+                                        .init(color: .white.opacity(0.08), location: 0.55),
+                                        .init(color: .white.opacity(0.14), location: 1.0),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
             .offset(y: curtainOffset)
             .opacity(curtainOpacity)
             .onChange(of: showToolStatus) { _, newValue in
@@ -1159,6 +1195,7 @@ struct NotchIconButton: View {
 private struct ExpandedHeaderControls: View {
     var appState: AppState
     @Binding var soundEnabled: Bool
+    @AppStorage(SettingsKey.sessionListDensity) private var densityRaw = SettingsDefaults.sessionListDensity
     @StateObject private var quit = QuitConfirmation()
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1171,9 +1208,46 @@ private struct ExpandedHeaderControls: View {
         appState.surface == .sessionList && !appState.idleSessionRemovalSelection.isEmpty
     }
 
+    private var density: SessionListDensity {
+        SessionListDensity(storedValue: densityRaw)
+    }
+
+    /// Quick toggle between full cards and compact rows right in the header;
+    /// yields while Quit confirmation is armed so the pill always fits beside the notch.
+    private var showsDensityToggle: Bool {
+        appState.surface == .sessionList && !quit.isArmed
+    }
+
+    /// Jump straight from a focused approval/question card to the full session list.
+    private var showsAllSessionsShortcut: Bool {
+        guard !quit.isArmed, appState.sessions.count > 1 else { return false }
+        switch appState.surface {
+        case .approvalCard, .questionCard: return true
+        default: return false
+        }
+    }
+
     var body: some View {
         // 4pt between 24pt hit targets keeps the 6pt gap between the circles.
         HStack(spacing: 4) {
+            if showsAllSessionsShortcut {
+                NotchIconButton(icon: "rectangle.stack",
+                                tooltip: l10n["card_show_all_sessions"]) {
+                    appState.openSessionListFromCard()
+                }
+                .transition(.opacity)
+            }
+            if showsDensityToggle {
+                let isCompact = density == .compact
+                NotchIconButton(icon: isCompact ? "rectangle.grid.1x2" : "list.bullet",
+                                tooltip: l10n[isCompact ? "density_toggle_to_comfortable" : "density_toggle_to_compact"]) {
+                    withAnimation(reduceMotion ? nil : NotchAnimation.micro) {
+                        densityRaw = isCompact ? SessionListDensity.comfortable.rawValue : SessionListDensity.compact.rawValue
+                    }
+                }
+                .accessibilityIdentifier("toggleListDensity")
+                .transition(.opacity)
+            }
             if showsRemoveIdle {
                 // Tinted like the banner while it is up; a second click puts it away.
                 NotchIconButton(icon: "trash",
@@ -1302,7 +1376,11 @@ private struct SessionGroupingTabs: View {
                     )
                     .padding(.horizontal, layout.horizontalPadding)
                     .frame(height: layout.stripHeight)
-                    .background(Rectangle().fill(selected ? .white.opacity(0.1) : .clear))
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(selected ? Self.selectedColor.opacity(0.16)
+                                  : (hoveredTag == tab.tag ? .white.opacity(0.07) : .clear))
+                    )
                     // Taller than the strip it draws: a 24pt target.
                     .frame(height: layout.hitHeight)
                     .contentShape(Rectangle())
@@ -1316,8 +1394,16 @@ private struct SessionGroupingTabs: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .background(Rectangle().fill(.white.opacity(0.05)).frame(height: layout.stripHeight))
-        .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 1).frame(height: layout.stripHeight))
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(.white.opacity(0.05))
+                .frame(height: layout.stripHeight)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(.white.opacity(0.12), lineWidth: 0.75)
+                .frame(height: layout.stripHeight)
+        )
     }
 }
 
@@ -2006,6 +2092,8 @@ private struct NotchCardContextRow: View {
     let canJump: Bool
     var queuePosition = 1
     var queueTotal = 1
+    var onQueuePrev: (() -> Void)? = nil
+    var onQueueNext: (() -> Void)? = nil
     let type: NotchCardTypography
     let onJump: () -> Void
     @AppStorage(SettingsKey.showProjectName) private var showProjectName = SettingsDefaults.showProjectName
@@ -2065,11 +2153,46 @@ private struct NotchCardContextRow: View {
             }
             Spacer(minLength: 8)
             if let queue = NotchCardQueueLabel.text(position: queuePosition, total: queueTotal) {
-                Text(queue)
-                    .font(.system(size: type.secondary, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
-                    .fixedSize()
+                if let onQueuePrev, let onQueueNext {
+                    HStack(spacing: 3) {
+                        Button(action: onQueuePrev) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: max(8, type.secondary - 2), weight: .bold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 16, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.shared["card_queue_prev"])
+                        .accessibilityLabel(L10n.shared["card_queue_prev"])
+
+                        Text(queue)
+                            .font(.system(size: type.secondary, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .fixedSize()
+
+                        Button(action: onQueueNext) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: max(8, type.secondary - 2), weight: .bold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 16, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.shared["card_queue_next"])
+                        .accessibilityLabel(L10n.shared["card_queue_next"])
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(0.08)))
+                } else {
+                    Text(queue)
+                        .font(.system(size: type.secondary, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
         }
         .padding(.horizontal, 6)
@@ -2137,6 +2260,8 @@ private struct ApprovalBar: View {
                     canJump: canJumpToTerminal,
                     queuePosition: queuePosition,
                     queueTotal: queueTotal,
+                    onQueuePrev: queueTotal > 1 ? { appState.cycleApprovalCard(from: sessionId, step: -1) } : nil,
+                    onQueueNext: queueTotal > 1 ? { appState.cycleApprovalCard(from: sessionId, step: 1) } : nil,
                     type: type,
                     onJump: handleCardClick
                 )
@@ -2166,16 +2291,24 @@ private struct ApprovalBar: View {
 
             // Tool-specific detail view. A long command scrolls inside the
             // window rather than pushing the buttons off its bottom edge.
+            // Keep it selectable and non-jumping so users can copy commands or
+            // scroll long diffs without accidentally jumping away.
             if toolInput != nil {
                 PanelFittedScrollArea(minimumHeight: Self.detailMinimumHeight(type)) {
                     ApprovalToolDetailView(tool: tool, toolInput: toolInput)
+                        .textSelection(.enabled)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06)))
-                .contentShape(Rectangle())
-                .onTapGesture { handleCardClick() }
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.white.opacity(0.055))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                        )
+                )
             }
 
             actionRow(type)
@@ -2183,6 +2316,7 @@ private struct ApprovalBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .offset(x: failureShakeOffset)
+        .onExitCommand { onDismiss() }
         .onDisappear {
             jumpValidationTask?.cancel()
             jumpValidationTask = nil
@@ -2457,6 +2591,26 @@ private struct QuestionBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .offset(x: failureShakeOffset)
+        .onExitCommand { onDismiss() }
+        .onKeyPress(characters: .decimalDigits) { press in
+            guard !isFocused && !otherFocused,
+                  let digit = Int(press.characters),
+                  digit >= 1 else { return .ignored }
+            let idx = digit - 1
+            if let item = currentItem, !item.multiSelect,
+               let opts = item.payload.options, opts.indices.contains(idx) {
+                wizard.selectedIndex = idx
+                wizard.showOtherInput = false
+                advanceWithAnswer(opts[idx], selectedOptions: [opts[idx]])
+                return .handled
+            }
+            if currentItem == nil, let opts = options, opts.indices.contains(idx) {
+                wizard.selectedIndex = idx
+                onAnswer(opts[idx])
+                return .handled
+            }
+            return .ignored
+        }
         .onAppear {
             let panelIsKey = (NSApp.delegate as? AppDelegate)?.panelController?.isPanelKeyWindow ?? false
             if NotchCardFocusPolicy.shouldFocusQuestionFieldOnAppear(panelIsKeyWindow: panelIsKey) {
@@ -2492,6 +2646,8 @@ private struct QuestionBar: View {
             canJump: canJumpToTerminal,
             queuePosition: queuePosition,
             queueTotal: queueTotal,
+            onQueuePrev: queueTotal > 1 ? { appState.cycleQuestionCard(from: sessionId, step: -1) } : nil,
+            onQueueNext: queueTotal > 1 ? { appState.cycleQuestionCard(from: sessionId, step: 1) } : nil,
             type: type,
             onJump: handleCardClick
         )
@@ -3595,29 +3751,52 @@ private struct SessionListFooter: View {
 private struct KiroUsageFooterLine: View {
     let usage: KiroUsageScanner.Snapshot
     let account: KiroAccountUsageSnapshot?
+    @ObservedObject private var l10n = L10n.shared
+
+    private var barColor: Color {
+        guard let pct = account?.percentageUsed else { return QuotaStyle.normal }
+        if pct >= 90 { return QuotaStyle.critical }
+        if pct >= 75 { return QuotaStyle.warning }
+        return QuotaStyle.normal
+    }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Image(systemName: "gauge.with.needle")
                 .font(.system(size: 9, weight: .semibold))
-            Text("Kiro").fontWeight(.semibold)
+                .foregroundStyle(.white.opacity(0.6))
+            Text("Kiro")
+                .fontWeight(.semibold)
+                .foregroundStyle(.white.opacity(0.75))
             if let account {
-                Text("账户 \(format(account.currentUsage))/\(format(account.usageLimit)) credits")
-                Text("·").foregroundStyle(.white.opacity(0.25))
-                Text(String(format: "%.1f%%", account.percentageUsed))
+                let pct = min(max(account.percentageUsed / 100.0, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.14))
+                    Capsule().fill(barColor)
+                        .frame(width: QuotaFooterLine.barWidth * pct)
+                }
+                .frame(width: QuotaFooterLine.barWidth, height: 5)
+                Text(String(format: "%.0f%%", account.percentageUsed))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(barColor)
+                Text("·").foregroundStyle(.white.opacity(0.28))
+                Text(String(format: l10n["kiro_usage_account"], format(account.currentUsage), format(account.usageLimit)))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
-                Text("本地 5h \(KiroUsageScanner.formatCredits(usage.last5h.credits))")
-                Text("·").foregroundStyle(.white.opacity(0.25))
-                Text("今日 \(KiroUsageScanner.formatCredits(usage.today.credits))")
+                Text(String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)))
+                Text("·").foregroundStyle(.white.opacity(0.28))
+                Text(String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits)))
             }
             Spacer(minLength: 0)
         }
         .font(.system(size: 10, weight: .medium, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.55))
+        .foregroundStyle(.white.opacity(0.58))
         .padding(.horizontal, 14)
         .padding(.top, 5)
         .padding(.bottom, 8)
-        .help("Kiro 本地活动 credits；账户周期来自 Kiro 本地缓存")
+        .contentShape(Rectangle())
+        .help(l10n["kiro_usage_tooltip"])
     }
 
     private func format(_ value: Double) -> String { String(format: "%.2f", value) }
@@ -3998,19 +4177,29 @@ private struct ProjectNameLink: View {
     let isInteractive: Bool
     let fontSize: CGFloat
     let color: Color
+    @State private var hovering = false
+
+    private var canOpenFolder: Bool {
+        isInteractive && cwd != nil
+    }
 
     var body: some View {
         Text(name)
             .font(.system(size: fontSize, weight: .bold, design: .monospaced))
-            .foregroundStyle(color)
+            .foregroundStyle(canOpenFolder && hovering ? .white : color)
+            .underline(canOpenFolder && hovering, color: .white.opacity(0.55))
             .lineLimit(1)
             .truncationMode(.tail)
+            .onHover { h in
+                guard canOpenFolder else { return }
+                withAnimation(NotchAnimation.micro) { hovering = h }
+            }
             .onTapGesture {
                 if isInteractive, let cwd, let folder = HookFolder.openableURL(cwd) {
                     NSWorkspace.shared.open(folder)
                 }
             }
-            .help(isInteractive && cwd != nil ? "\(L10n.shared["open_path"]) \(cwd ?? "")" : "")
+            .help(canOpenFolder ? "\(L10n.shared["open_path"]) \(cwd ?? "")" : "")
     }
 }
 
@@ -4310,6 +4499,40 @@ private struct SessionCard: View {
         .contentShape(Rectangle())
         .onTapGesture { handleSessionClick() }
         .onHover { h in withAnimation(NotchAnimation.micro) { hovering = h } }
+        .contextMenu {
+            if session.canJumpFromNotch {
+                Button {
+                    handleSessionClick()
+                } label: {
+                    Label(L10n.shared["session_focus_terminal"], systemImage: "arrow.up.forward.app")
+                }
+            }
+            if !session.isRemote, let cwd = session.cwd, let folder = HookFolder.openableURL(cwd) {
+                Button {
+                    NSWorkspace.shared.open(folder)
+                } label: {
+                    Label(L10n.shared["session_open_folder"], systemImage: "folder")
+                }
+            }
+            if let cwd = session.cwd, !cwd.isEmpty {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cwd, forType: .string)
+                } label: {
+                    Label(L10n.shared["session_copy_path"], systemImage: "doc.on.doc")
+                }
+            }
+            if !isCompletion, appState.canRemoveSingleCard(sessionId) {
+                Divider()
+                Button(role: .destructive) {
+                    withAnimation(NotchAnimation.micro) {
+                        appState.removeSingleIdleSession(sessionId)
+                    }
+                } label: {
+                    Label(L10n.shared["session_remove_card"], systemImage: "trash")
+                }
+            }
+        }
         .onDisappear {
             jumpValidationTask?.cancel()
             jumpValidationTask = nil
@@ -4400,41 +4623,87 @@ private struct SessionCard: View {
         .frame(width: 36)
     }
 
-    /// Status word, project name + optional session label + short ID, tags.
-    private var comfortableHeader: some View {
-        HStack(alignment: .center, spacing: 6) {
-            SessionStatusChip(status: cardStatus, fontSize: chipFontSize)
-                .layoutPriority(3)
-            SessionIdentityLine(
-                session: session,
-                sessionId: sessionId,
-                projectFontSize: fontSize + 2,
-                projectColor: .white.opacity(0.95),
-                sessionFontSize: fontSize,
-                sessionColor: .white.opacity(0.76),
-                dividerColor: .white.opacity(0.28)
-            )
-            // The line itself fills the gap up to the tags: a Spacer here took
-            // a share of the row and truncated a short name beside blank space.
-            .frame(maxWidth: .infinity, alignment: .leading)
+    /// Extra metadata badges that can crowd the top row when several appear together.
+    private var extraHeaderTagCount: Int {
+        var count = 0
+        if session.remoteDisplayName != nil { count += 1 }
+        if !session.subagents.isEmpty { count += 1 }
+        if session.isYoloMode == true { count += 1 }
+        if showModelLabel, session.modelLabel != nil { count += 1 }
+        return count
+    }
 
-            HStack(spacing: 4) {
-                if let remote = session.remoteDisplayName {
-                    SessionTag("@\(remote)", color: Color(red: 0.45, green: 0.72, blue: 1.0), maxWidth: 110)
-                        .help("@\(remote)")
+    @ViewBuilder
+    private var extraHeaderTags: some View {
+        if let remote = session.remoteDisplayName {
+            SessionTag("@\(remote)", color: Color(red: 0.45, green: 0.72, blue: 1.0), maxWidth: 110)
+                .help("@\(remote)")
+        }
+        if !session.subagents.isEmpty {
+            SessionTag("+\(session.subagents.count) Sub", color: Color(red: 0.65, green: 0.55, blue: 0.95))
+        }
+        if session.isYoloMode == true {
+            SessionTag("YOLO", color: Color(red: 1.0, green: 0.35, blue: 0.35))
+        }
+        if showModelLabel, let modelLabel = session.modelLabel {
+            SessionTag(modelLabel, color: SessionMetadataStyle.modelTagColor, maxWidth: 120)
+                .help(session.model ?? modelLabel)
+        }
+    }
+
+    /// Status word, project name + optional session label + short ID, tags.
+    /// When multiple metadata badges appear at once (e.g. remote + subagents + model),
+    /// spill them onto a quiet second pill row so the project name and branch keep room.
+    private var comfortableHeader: some View {
+        let spillTags = extraHeaderTagCount >= 2
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                SessionStatusChip(status: cardStatus, fontSize: chipFontSize)
+                    .layoutPriority(3)
+                SessionIdentityLine(
+                    session: session,
+                    sessionId: sessionId,
+                    projectFontSize: fontSize + 2,
+                    projectColor: .white.opacity(0.95),
+                    sessionFontSize: fontSize,
+                    sessionColor: .white.opacity(0.76),
+                    dividerColor: .white.opacity(0.28)
+                )
+                // The line itself fills the gap up to the tags: a Spacer here took
+                // a share of the row and truncated a short name beside blank space.
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 4) {
+                    if !spillTags {
+                        extraHeaderTags
+                    }
+                    SessionTag(timeAgo(session.startTime))
+                    TerminalBadge(session: session)
+                    if hovering && !isCompletion && appState.canRemoveSingleCard(sessionId) {
+                        Button {
+                            withAnimation(NotchAnimation.micro) {
+                                appState.removeSingleIdleSession(sessionId)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .frame(width: 17, height: 17)
+                                .background(Circle().fill(.white.opacity(0.10)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.shared["session_remove_card"])
+                        .accessibilityLabel(L10n.shared["session_remove_card"])
+                        .transition(.opacity)
+                    }
                 }
-                if !session.subagents.isEmpty {
-                    SessionTag("+\(session.subagents.count) Sub", color: Color(red: 0.65, green: 0.55, blue: 0.95))
+            }
+
+            if spillTags {
+                HStack(spacing: 4) {
+                    extraHeaderTags
                 }
-                if session.isYoloMode == true {
-                    SessionTag("YOLO", color: Color(red: 1.0, green: 0.35, blue: 0.35))
-                }
-                if showModelLabel, let modelLabel = session.modelLabel {
-                    SessionTag(modelLabel, color: SessionMetadataStyle.modelTagColor, maxWidth: 120)
-                        .help(session.model ?? modelLabel)
-                }
-                SessionTag(timeAgo(session.startTime))
-                TerminalBadge(session: session)
             }
         }
     }
@@ -4788,6 +5057,11 @@ private struct SessionCard: View {
             if markedForRemoval {
                 shape.strokeBorder(IdleSessionRemovalBanner.tint.opacity(0.8),
                                    style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            } else {
+                shape.strokeBorder(
+                    Color.white.opacity(hovering ? 0.14 : 0.06),
+                    lineWidth: 0.75
+                )
             }
         }
         .accessibilityHidden(true)

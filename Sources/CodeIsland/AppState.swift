@@ -1069,6 +1069,20 @@ final class AppState {
         idleSessionRemovalRequest = nil
     }
 
+    /// Whether an individual session card is eligible for one-click removal
+    /// (idle, with no pending permission/question or live sibling work).
+    func canRemoveSingleCard(_ sessionId: String) -> Bool {
+        idleSessionRemovalSelection.sessionIDs.contains(sessionId)
+    }
+
+    /// Remove a single idle session (and its connected idle group, if any)
+    /// using the same tombstone semantics as bulk idle removal.
+    func removeSingleIdleSession(_ sessionId: String) {
+        let matchingGroups = idleSessionRemovalSelection.groups.filter { $0.contains(sessionId) }
+        guard !matchingGroups.isEmpty else { return }
+        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: matchingGroups))
+    }
+
     func removeIdleSessions(selection requested: IdleSessionRemovalSelection? = nil) {
         let selection = requested.map(validatedIdleSessionRemovalSelection) ?? idleSessionRemovalSelection
         guard !selection.isEmpty else { return }
@@ -1474,6 +1488,52 @@ final class AppState {
         activeSessionId = sid
         withAnimation(NotchAnimation.open) {
             surface = .questionCard(sessionId: sid)
+        }
+    }
+
+    /// Step forward or backward across queued approval cards without
+    /// resolving or dismissing the current one.
+    func cycleApprovalCard(from currentSessionId: String, step: Int) {
+        var orderedSessionIds: [String] = []
+        for req in permissionQueue {
+            let sid = req.event.sessionId ?? "default"
+            if !orderedSessionIds.contains(sid) {
+                orderedSessionIds.append(sid)
+            }
+        }
+        guard orderedSessionIds.count > 1,
+              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
+        let count = orderedSessionIds.count
+        let nextIdx = ((idx + step) % count + count) % count
+        let nextSid = orderedSessionIds[nextIdx]
+        dismissedPermissionSessionIds.remove(nextSid)
+        activeSessionId = nextSid
+        withAnimation(NotchAnimation.micro) {
+            surface = .approvalCard(sessionId: nextSid)
+        }
+    }
+
+    /// Step forward or backward across queued question cards without
+    /// answering or dismissing the current one.
+    func cycleQuestionCard(from currentSessionId: String, step: Int) {
+        var orderedSessionIds: [String] = []
+        for req in questionQueue {
+            let sid = req.event.sessionId ?? "default"
+            if !orderedSessionIds.contains(sid) {
+                orderedSessionIds.append(sid)
+            }
+        }
+        guard orderedSessionIds.count > 1,
+              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
+        let count = orderedSessionIds.count
+        let nextIdx = ((idx + step) % count + count) % count
+        let nextSid = orderedSessionIds[nextIdx]
+        if let req = pendingQuestion(forSession: nextSid) {
+            dismissedQuestionIds.remove(req.id)
+        }
+        activeSessionId = nextSid
+        withAnimation(NotchAnimation.micro) {
+            surface = .questionCard(sessionId: nextSid)
         }
     }
 

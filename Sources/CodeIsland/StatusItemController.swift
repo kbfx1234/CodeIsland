@@ -86,11 +86,31 @@ final class StatusItemController: NSObject {
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
+
+        let toggleItem = NSMenuItem(
+            title: L10n.shared["toggle_island"],
+            action: #selector(toggleIsland),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let soundItem = NSMenuItem(
+            title: L10n.shared["sound_enabled_menu"],
+            action: #selector(toggleSound),
+            keyEquivalent: ""
+        )
+        soundItem.target = self
+        soundItem.tag = Self.soundItemTag
+        menu.addItem(soundItem)
+
+        menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(
             title: L10n.shared["settings_ellipsis"],
             action: #selector(openSettings),
-            keyEquivalent: ""
+            keyEquivalent: ","
         )
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -100,12 +120,29 @@ final class StatusItemController: NSObject {
         let quitItem = NSMenuItem(
             title: L10n.shared["quit"],
             action: #selector(quitApp),
-            keyEquivalent: ""
+            keyEquivalent: "q"
         )
         quitItem.target = self
         menu.addItem(quitItem)
 
         return menu
+    }
+
+    private static let soundItemTag = 1001
+
+    @objc private func toggleIsland() {
+        Task { @MainActor in
+            guard let delegate = NSApp.delegate as? AppDelegate else { return }
+            let away = delegate.panelController?.isIslandAwayFromUser ?? false
+            if delegate.appState.togglePanelFromShortcut(islandAway: away) != .collapsed {
+                delegate.panelController?.bringIslandIntoSight()
+            }
+        }
+    }
+
+    @objc private func toggleSound() {
+        let current = UserDefaults.standard.bool(forKey: SettingsKey.soundEnabled)
+        UserDefaults.standard.set(!current, forKey: SettingsKey.soundEnabled)
     }
 
     @objc private func openSettings() {
@@ -116,5 +153,13 @@ final class StatusItemController: NSObject {
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
+    }
+}
+
+extension StatusItemController: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if let soundItem = menu.item(withTag: Self.soundItemTag) {
+            soundItem.state = UserDefaults.standard.bool(forKey: SettingsKey.soundEnabled) ? .on : .off
+        }
     }
 }
