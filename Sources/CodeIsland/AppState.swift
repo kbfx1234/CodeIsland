@@ -240,14 +240,26 @@ final class AppState {
         questionQueue.first { ($0.event.sessionId ?? "default") == sessionId }
     }
 
-    /// 1-based position for a card's "N of M" label. The card may be showing a
-    /// request that is not the head, so the position has to be looked up. (#308)
+    var approvalCardSessionIds: [String] {
+        cardSessionIds(for: permissionQueue.map(\.event))
+    }
+
+    var questionCardSessionIds: [String] {
+        cardSessionIds(for: questionQueue.map(\.event))
+    }
+
+    /// One card per session, in the order of its first pending request.
+    private func cardSessionIds(for events: [HookEvent]) -> [String] {
+        var seen = Set<String>()
+        return events.map { $0.sessionId ?? "default" }.filter { seen.insert($0).inserted }
+    }
+
     func permissionQueuePosition(forSession sessionId: String) -> Int {
-        (permissionQueue.firstIndex { ($0.event.sessionId ?? "default") == sessionId } ?? 0) + 1
+        (approvalCardSessionIds.firstIndex(of: sessionId) ?? 0) + 1
     }
 
     func questionQueuePosition(forSession sessionId: String) -> Int {
-        (questionQueue.firstIndex { ($0.event.sessionId ?? "default") == sessionId } ?? 0) + 1
+        (questionCardSessionIds.firstIndex(of: sessionId) ?? 0) + 1
     }
     /// Preview-only: mock question payload for DebugHarness (no continuation needed)
     var previewQuestionPayload: QuestionPayload?
@@ -287,13 +299,12 @@ final class AppState {
     @ObservationIgnored
     private var cardRequestId: UUID?
 
-    /// Index of the approval the card on screen still shows, when it is
-    /// still waiting and visible.
-    private var shownApprovalIndex: Int? {
+    /// Session of the approval card on screen while its request still waits.
+    private var shownApprovalSessionId: String? {
         guard let cardRequestId, case .approvalCard(let sid) = surface,
               !dismissedPermissionSessionIds.contains(sid),
               pendingPermission(forSession: sid)?.id == cardRequestId else { return nil }
-        return permissionQueue.firstIndex { $0.id == cardRequestId }
+        return sid
     }
 
     /// The session of the question card on screen, when the question it was
@@ -1069,18 +1080,14 @@ final class AppState {
         idleSessionRemovalRequest = nil
     }
 
-    /// Whether an individual session card is eligible for one-click removal
-    /// (idle, with no pending permission/question or live sibling work).
+    /// The one-card action is only offered when it can remove exactly one card.
     func canRemoveSingleCard(_ sessionId: String) -> Bool {
-        idleSessionRemovalSelection.sessionIDs.contains(sessionId)
+        idleSessionRemovalSelection.groups.contains([sessionId])
     }
 
-    /// Remove a single idle session (and its connected idle group, if any)
-    /// using the same tombstone semantics as bulk idle removal.
+    /// Use the bulk removal validation and tombstone semantics for one card.
     func removeSingleIdleSession(_ sessionId: String) {
-        let matchingGroups = idleSessionRemovalSelection.groups.filter { $0.contains(sessionId) }
-        guard !matchingGroups.isEmpty else { return }
-        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: matchingGroups))
+        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: [[sessionId]]))
     }
 
     func removeIdleSessions(selection requested: IdleSessionRemovalSelection? = nil) {
@@ -1494,18 +1501,9 @@ final class AppState {
     /// Step forward or backward across queued approval cards without
     /// resolving or dismissing the current one.
     func cycleApprovalCard(from currentSessionId: String, step: Int) {
-        var orderedSessionIds: [String] = []
-        for req in permissionQueue {
-            let sid = req.event.sessionId ?? "default"
-            if !orderedSessionIds.contains(sid) {
-                orderedSessionIds.append(sid)
-            }
-        }
-        guard orderedSessionIds.count > 1,
-              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
-        let count = orderedSessionIds.count
-        let nextIdx = ((idx + step) % count + count) % count
-        let nextSid = orderedSessionIds[nextIdx]
+        guard surface.approvalSessionId == currentSessionId,
+              let nextSid = nextCardSessionId(in: approvalCardSessionIds, from: currentSessionId, step: step)
+        else { return }
         dismissedPermissionSessionIds.remove(nextSid)
         activeSessionId = nextSid
         withAnimation(NotchAnimation.micro) {
@@ -1516,25 +1514,15 @@ final class AppState {
     /// Step forward or backward across queued question cards without
     /// answering or dismissing the current one.
     func cycleQuestionCard(from currentSessionId: String, step: Int) {
-        var orderedSessionIds: [String] = []
-        for req in questionQueue {
-            let sid = req.event.sessionId ?? "default"
-            if !orderedSessionIds.contains(sid) {
-                orderedSessionIds.append(sid)
-            }
-        }
-        guard orderedSessionIds.count > 1,
-              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
-        let count = orderedSessionIds.count
-        let nextIdx = ((idx + step) % count + count) % count
-        let nextSid = orderedSessionIds[nextIdx]
-        if let req = pendingQuestion(forSession: nextSid) {
-            dismissedQuestionIds.remove(req.id)
-        }
-        activeSessionId = nextSid
-        withAnimation(NotchAnimation.micro) {
-            surface = .questionCard(sessionId: nextSid)
-        }
+        guard surface.questionSessionId == currentSessionId,
+              let nextSid = nextCardSessionId(in: questionCardSessionIds, from: currentSessionId, step: step)
+        else { return }
+        openPendingQuestionCard(sessionId: nextSid)
+    }
+
+    private func nextCardSessionId(in ids: [String], from currentSessionId: String, step: Int) -> String? {
+        guard ids.count > 1, let index = ids.firstIndex(of: currentSessionId) else { return nil }
+        return ids[(index + step + ids.count) % ids.count]
     }
 
     func shouldAutoOpenPendingSurface(
@@ -3336,24 +3324,23 @@ final class AppState {
     @discardableResult
     func showNextPending() -> Bool {
         collapseStaleCardSurface()
+        if let shown = shownApprovalSessionId {
+            // Browsing the island leaves Buddy on the approval it displays.
+            activeSessionId = shown
+            return true
+        }
         let hasPending: Bool
         if let idx = nextVisiblePermissionIndex() {
             hasPending = true
-            // An approval card still showing the request it was opened for
-            // stays — the user may have picked it (session list, reminder)
-            // over the head. It becomes the head, so whatever mirrors the
-            // head (Buddy) agrees with the screen.
-            let shownIdx = shownApprovalIndex
             // One assignment: removing and re-inserting in place would show
             // the queue's observers (follow-up reminders) a moment where this
             // request is gone, and its reminder would start over.
             var queue = permissionQueue
-            let next = queue.remove(at: shownIdx ?? idx)
+            let next = queue.remove(at: idx)
             queue.insert(next, at: 0)
             permissionQueue = queue
             let sid = next.event.sessionId ?? "default"
             activeSessionId = sid
-            if shownIdx != nil { return true }
             // When the session list is open, keep it open; approvals can be handled inline.
             if surface == .sessionList { return true }
             if Self.autoExpandOnPermission(), shouldAutoOpenPendingSurface(for: sid) {

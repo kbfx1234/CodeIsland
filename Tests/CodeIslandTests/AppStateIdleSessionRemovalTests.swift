@@ -50,6 +50,19 @@ final class AppStateIdleSessionRemovalTests: XCTestCase {
         XCTAssertEqual(Set(app.sessions.keys), ["parent", "child"])
     }
 
+    func testSingleCardRemovalKeepsLinkedCardsTogether() {
+        let app = AppState()
+        app.sessions = ["parent": session(.idle), "child": session(.idle, parent: "parent"), "solo": session(.idle)]
+
+        XCTAssertFalse(app.canRemoveSingleCard("child"))
+        app.removeSingleIdleSession("child")
+        XCTAssertTrue(app.canRemoveSingleCard("solo"))
+        app.removeSingleIdleSession("solo")
+
+        XCTAssertEqual(Set(app.sessions.keys), ["parent", "child"])
+        XCTAssertNotNil(app.manuallyRemovedSessions["solo"])
+    }
+
     func testPendingRequestOnChildRetainsWholeGroup() async throws {
         let app = AppState()
         app.sessions = ["parent": session(.idle), "child": session(.idle, parent: "parent")]

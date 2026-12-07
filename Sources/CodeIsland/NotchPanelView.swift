@@ -336,7 +336,7 @@ struct NotchPanelView: View {
                                 tool: pending.event.toolName ?? "Unknown",
                                 toolInput: pending.event.toolInput,
                                 queuePosition: appState.permissionQueuePosition(forSession: sid),
-                                queueTotal: appState.permissionQueue.count,
+                                queueTotal: appState.approvalCardSessionIds.count,
                                 session: session,
                                 sessionId: sid,
                                 appState: appState,
@@ -346,6 +346,7 @@ struct NotchPanelView: View {
                                 onDeny: { appState.denyPermission(expectedSessionId: sid) },
                                 onDismiss: { appState.dismissPermissionPrompt(expectedSessionId: sid) }
                             )
+                            .id(pending.id)
                             .transition(.blurFade.combined(with: .scale(scale: 0.96, anchor: .top)))
                         }
                     case .questionCard(let sid):
@@ -363,7 +364,7 @@ struct NotchPanelView: View {
                                 sessionId: sid,
                                 appState: appState,
                                 queuePosition: appState.questionQueuePosition(forSession: sid),
-                                queueTotal: appState.questionQueue.count,
+                                queueTotal: appState.questionCardSessionIds.count,
                                 onAnswer: { appState.answerQuestion($0, expectedSessionId: sid) },
                                 onAnswerMulti: { appState.answerQuestionMulti($0, expectedSessionId: sid) },
                                 onSkip: { appState.skipQuestion(expectedSessionId: sid) },
@@ -438,13 +439,7 @@ struct NotchPanelView: View {
                     minHeight: notchHeight
                 )
                 ZStack {
-                    shape
-                        .fill(.black)
-                        .shadow(
-                            color: shouldShowExpanded ? .black.opacity(0.45) : .clear,
-                            radius: shouldShowExpanded ? 14 : 0,
-                            y: shouldShowExpanded ? 6 : 0
-                        )
+                    shape.fill(.black)
                     if shouldShowExpanded {
                         shape
                             .stroke(
@@ -2544,6 +2539,7 @@ private struct QuestionBar: View {
     let onDismiss: () -> Void
 
     @FocusState private var isFocused: Bool
+    @FocusState private var optionsFocused: Bool
 
     // Click-to-jump state, mirroring ApprovalBar
     @State private var failureShakeOffset: CGFloat = 0
@@ -2564,6 +2560,11 @@ private struct QuestionBar: View {
     private var currentItem: AskUserQuestionItem? {
         guard !allQuestions.isEmpty, wizard.currentQuestionIndex < allQuestions.count else { return nil }
         return allQuestions[wizard.currentQuestionIndex]
+    }
+
+    private var hasOptions: Bool {
+        let visibleOptions = currentItem.map { $0.payload.options } ?? options
+        return visibleOptions?.isEmpty == false
     }
 
     /// Remote sessions run on another machine — there is no local terminal to
@@ -2591,11 +2592,13 @@ private struct QuestionBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .offset(x: failureShakeOffset)
+        .focusable(hasOptions)
+        .focused($optionsFocused)
         .onExitCommand { onDismiss() }
-        .onKeyPress(characters: .decimalDigits) { press in
-            guard !isFocused && !otherFocused,
+        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+            guard !isFocused, !otherFocused, press.modifiers.isEmpty,
                   let digit = Int(press.characters),
-                  digit >= 1 else { return .ignored }
+                  (1...9).contains(digit) else { return .ignored }
             let idx = digit - 1
             if let item = currentItem, !item.multiSelect,
                let opts = item.payload.options, opts.indices.contains(idx) {
@@ -2614,7 +2617,11 @@ private struct QuestionBar: View {
         .onAppear {
             let panelIsKey = (NSApp.delegate as? AppDelegate)?.panelController?.isPanelKeyWindow ?? false
             if NotchCardFocusPolicy.shouldFocusQuestionFieldOnAppear(panelIsKeyWindow: panelIsKey) {
-                isFocused = true
+                if hasOptions {
+                    optionsFocused = true
+                } else {
+                    isFocused = true
+                }
             }
         }
         .onChange(of: requestId, initial: true) { _, newId in
@@ -4195,8 +4202,8 @@ private struct ProjectNameLink: View {
                 withAnimation(NotchAnimation.micro) { hovering = h }
             }
             .onTapGesture {
-                if isInteractive, let cwd, let folder = HookFolder.openableURL(cwd) {
-                    NSWorkspace.shared.open(folder)
+                if isInteractive, let cwd {
+                    HookFolder.showInFinder(cwd)
                 }
             }
             .help(canOpenFolder ? "\(L10n.shared["open_path"]) \(cwd ?? "")" : "")
@@ -4206,6 +4213,11 @@ private struct ProjectNameLink: View {
 /// A folder a hook named (the session's cwd), as something safe to hand to
 /// Finder.
 enum HookFolder {
+    static func showInFinder(_ path: String) {
+        guard let folder = openableURL(path) else { return }
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+    }
+
     /// `path` when it is a folder Finder shows — nil for a file, an app or
     /// other package, or nothing at all. The path arrives in a hook payload,
     /// and opening an app bundle or a script launches it.
@@ -4507,9 +4519,9 @@ private struct SessionCard: View {
                     Label(L10n.shared["session_focus_terminal"], systemImage: "arrow.up.forward.app")
                 }
             }
-            if !session.isRemote, let cwd = session.cwd, let folder = HookFolder.openableURL(cwd) {
+            if !session.isRemote, let cwd = session.cwd, HookFolder.openableURL(cwd) != nil {
                 Button {
-                    NSWorkspace.shared.open(folder)
+                    HookFolder.showInFinder(cwd)
                 } label: {
                     Label(L10n.shared["session_open_folder"], systemImage: "folder")
                 }
