@@ -265,6 +265,7 @@ final class AppState {
     var previewQuestionPayload: QuestionPayload?
     var surface: IslandSurface = .collapsed {
         didSet {
+            isBrowsingApprovalQueue = false
             // Any expansion counts as "seen" for the glance completion dot.
             if surface.isExpanded, glanceCompletionActive {
                 glanceDismissTask?.cancel()
@@ -299,12 +300,16 @@ final class AppState {
     @ObservationIgnored
     private var cardRequestId: UUID?
 
-    /// Session of the approval card on screen while its request still waits.
-    private var shownApprovalSessionId: String? {
+    @ObservationIgnored
+    private var isBrowsingApprovalQueue = false
+
+    /// Index of the approval the card on screen still shows, when it is
+    /// still waiting and visible.
+    private var shownApprovalIndex: Int? {
         guard let cardRequestId, case .approvalCard(let sid) = surface,
               !dismissedPermissionSessionIds.contains(sid),
               pendingPermission(forSession: sid)?.id == cardRequestId else { return nil }
-        return sid
+        return permissionQueue.firstIndex { $0.id == cardRequestId }
     }
 
     /// The session of the question card on screen, when the question it was
@@ -1508,6 +1513,7 @@ final class AppState {
         activeSessionId = nextSid
         withAnimation(NotchAnimation.micro) {
             surface = .approvalCard(sessionId: nextSid)
+            isBrowsingApprovalQueue = true
         }
     }
 
@@ -3324,23 +3330,25 @@ final class AppState {
     @discardableResult
     func showNextPending() -> Bool {
         collapseStaleCardSurface()
-        if let shown = shownApprovalSessionId {
-            // Browsing the island leaves Buddy on the approval it displays.
-            activeSessionId = shown
-            return true
-        }
         let hasPending: Bool
         if let idx = nextVisiblePermissionIndex() {
             hasPending = true
+            let shownIdx = shownApprovalIndex
+            if isBrowsingApprovalQueue, let shownIdx {
+                // Browsing the island leaves Buddy on the approval it displays.
+                activeSessionId = permissionQueue[shownIdx].event.sessionId ?? "default"
+                return true
+            }
             // One assignment: removing and re-inserting in place would show
             // the queue's observers (follow-up reminders) a moment where this
             // request is gone, and its reminder would start over.
             var queue = permissionQueue
-            let next = queue.remove(at: idx)
+            let next = queue.remove(at: shownIdx ?? idx)
             queue.insert(next, at: 0)
             permissionQueue = queue
             let sid = next.event.sessionId ?? "default"
             activeSessionId = sid
+            if shownIdx != nil { return true }
             // When the session list is open, keep it open; approvals can be handled inline.
             if surface == .sessionList { return true }
             if Self.autoExpandOnPermission(), shouldAutoOpenPendingSurface(for: sid) {

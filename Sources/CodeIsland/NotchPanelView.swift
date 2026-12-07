@@ -2827,10 +2827,7 @@ private struct QuestionBar: View {
                         .onAppear { otherFocused = true }
                     }
                 }
-                .padding(.horizontal, 14)
             }
-            // The scroller runs along the panel's edge, not over the rows.
-            .padding(.horizontal, -14)
         } else {
             // No options — text input only
             answerField($wizard.textInput, focus: $isFocused, onSubmit: submitFreeText)
@@ -2950,9 +2947,7 @@ private struct QuestionBar: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
             }
-            .padding(.horizontal, -14)
             actionRow(showsBack: false, primary: nil)
         } else {
             answerField($wizard.textInput, focus: $isFocused) {
