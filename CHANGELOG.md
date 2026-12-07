@@ -1,5 +1,21 @@
 # Changelog
 
+## [v1.1.5] - 2026-12-07
+
+### English
+
+- Click the collapsed bar to open the island. Switch between full cards and compact rows from the panel header, and open session actions from a card's context menu.
+- Browse pending approval and question cards by session. Select and copy the details of an approval without leaving the card.
+- Find Push & Webhook and Automation in their own Settings pages. Preview more appearance settings and choose a default mascot directly from the grid.
+- Show Kiro usage in the current app language, with a progress bar when account credits are available.
+
+### 中文
+
+- 点击收起栏即可展开灵动岛，列表标题栏可直接切换完整卡片和紧凑列表。右键会话卡片可打开常用操作。
+- 按会话翻看待处理的审批和提问卡片。审批详情支持选取和复制文字。
+- 设置中新增独立的「推送与 Webhook」与「自动化与过滤」页面。外观预览即时反映更多设置，角色可在网格中直接设为默认。
+- Kiro 用量随应用语言显示，有账户额度时显示用量进度条。
+
 ## [v1.1.2] - 2026-11-27
 
 ### English

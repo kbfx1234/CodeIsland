@@ -310,7 +310,7 @@ Cowork runs inside Claude Desktop's sandbox, where hooks never fire, so CodeIsla
 
 <br>
 
-**Settings → Behavior → Push notifications** sends approvals, questions (with numbered options), finished turns, turn errors and follow-up reminders to Bark, ntfy, DingTalk, Lark / Feishu, WeCom, Slack or Telegram — several at once, each with its own event choices and a **Send test** button that shows the service's real reply. By default a push only goes out while you're away (screen locked, screen saver, displays asleep, or no keyboard / mouse input for 5 minutes), and subagent turns are never pushed. Commands and messages go through the same credential redaction as the rest of the app. Pushes answer nothing: approve on the Mac.
+**Settings → Push & Webhook** sends approvals, questions (with numbered options), finished turns, turn errors and follow-up reminders to Bark, ntfy, DingTalk, Lark / Feishu, WeCom, Slack or Telegram — several at once, each with its own event choices and a **Send test** button that shows the service's real reply. By default a push only goes out while you're away (screen locked, screen saver, displays asleep, or no keyboard / mouse input for 5 minutes), and subagent turns are never pushed. Commands and messages go through the same credential redaction as the rest of the app. Pushes answer nothing: approve on the Mac.
 
 </details>
 
@@ -333,11 +333,13 @@ CodeIsland installs lightweight hooks into each tool's own config. When the tool
 | Page | What's there |
 |------|--------------|
 | **General** | Language, launch at login, display selection |
-| **Behavior** | Auto-expand (approvals and questions separately), hover delay, smart suppress, completion style, follow-up reminders, session cleanup, silence rules, auto-approve, push notifications, webhook |
+| **Behavior** | Auto-expand (approvals and questions separately), hover delay, smart suppress, completion style, follow-up reminders, session cleanup |
 | **Appearance** | Panel size, notch width, font size, reply lines, open/close speed, project name, git branch, task progress, session recap, model label, usage stats, plan limits |
 | **Mascots** | Preview every character and its animations |
 | **Sound** | 8-bit sounds per event, volume, quiet hours, mute while away |
 | **Shortcuts** | Global hotkeys for toggle, approve, deny, always-allow, skip, jump |
+| **Push & Webhook** | Push notifications and webhook forwarding |
+| **Automation** | Auto-approve rules, directory filters, Claude Code configuration directory |
 | **Remote** | SSH hosts and per-host directory filters |
 | **Hooks** | Install status per tool, reinstall / uninstall, extra config directories, Claude Desktop Cowork, custom CLIs |
 | **Buddy** | iPhone / Apple Watch pairing, ESP32 hardware buddy |
