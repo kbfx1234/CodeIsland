@@ -19,6 +19,8 @@ enum CodexTmuxRouting {
         let tty: String
         /// `#{session_id}` the client is showing.
         let session: String
+        var pid: pid_t?
+        var activePane: String?
     }
 
     enum Resolution: Equatable {
@@ -43,7 +45,7 @@ enum CodexTmuxRouting {
     /// fields before it.
     static let paneFormat =
         "#{pane_id}\t#{pane_pid}\t#{session_id}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_title}"
-    static let clientFormat = "#{client_tty}\t#{session_id}"
+    static let clientFormat = "#{client_tty}\t#{session_id}\t#{client_pid}\t#{pane_id}"
 
     /// The one place a session's tmux target is decided: for the jump
     /// (TerminalActivator) and for checking whether it landed or is in view
@@ -81,9 +83,12 @@ enum CodexTmuxRouting {
 
     static func parseClients(_ output: String) -> [Client] {
         output.split(separator: "\n").compactMap { line -> Client? in
-            let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-            guard fields.count == 2, !fields[0].isEmpty else { return nil }
-            return Client(tty: String(fields[0]), session: String(fields[1]))
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 4, !fields[0].isEmpty else { return nil }
+            return Client(
+                tty: String(fields[0]), session: String(fields[1]),
+                pid: pid_t(fields[2]), activePane: String(fields[3])
+            )
         }
     }
 
@@ -118,10 +123,7 @@ enum CodexTmuxRouting {
         // Shared app-server hooks carry the daemon's environment, not the TUI's.
         // Codex TUI publishes its current thread title in the pane title. This is
         // a constrained fallback, not a session-ID mapping: reject all ambiguity.
-        guard let title = session.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty, let cwd = session.cwd, !cwd.isEmpty else { return .ambiguous }
-        let path = (cwd as NSString).standardizingPath
-        let expected = "\(title) | \((path as NSString).lastPathComponent)"
+        guard let (expected, path) = titleAndDirectory(for: session) else { return .ambiguous }
         let matches = panes.filter {
             $0.command == "codex" && ($0.cwd as NSString).standardizingPath == path
                 && normalizedTitle($0.title) == expected
@@ -141,6 +143,13 @@ enum CodexTmuxRouting {
         if let first = showing.first { return first.tty }
         if let attachedPreferred { return attachedPreferred }
         return clients.count == 1 ? clients[0].tty : nil
+    }
+
+    static func titleAndDirectory(for session: SessionSnapshot) -> (title: String, directory: String)? {
+        guard let title = session.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty, let cwd = session.cwd, !cwd.isEmpty else { return nil }
+        let path = (cwd as NSString).standardizingPath
+        return ("\(title) | \((path as NSString).lastPathComponent)", path)
     }
 
     static func normalizedTitle(_ value: String) -> String {
