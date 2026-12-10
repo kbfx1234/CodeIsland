@@ -8,6 +8,26 @@ import CodeIslandCore
 // for its own duration.
 
 extension XCTestCase {
+    /// A CLI PID for tests whose ancestry would otherwise reach the Codex app running XCTest.
+    func startCodexPIDFixture() throws -> pid_t {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-process-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cli = Process()
+        addTeardownBlock {
+            if cli.isRunning {
+                cli.terminate()
+                cli.waitUntilExit()
+            }
+            try FileManager.default.removeItem(at: dir)
+        }
+        let executable = dir.appendingPathComponent("codex")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        cli.executableURL = executable
+        cli.arguments = ["30"]
+        try cli.run()
+        return cli.processIdentifier
+    }
+
     /// Uses `probe` for Smart Suppress, follow-ups and jump validation until
     /// this test ends, then puts the previous probe back.
     func installVisibilityProbe(_ probe: TerminalVisibilityDetector.Probe) {
