@@ -985,6 +985,7 @@ public struct SessionSnapshot: Sendable {
             if lower == "com.mitchellh.ghostty" { return "Ghostty" }
             if lower.contains("iterm2") { return "iTerm2" }
             if lower.contains("kitty") { return "Kitty" }
+            if lower == "com.stablyai.orca" { return "Orca" }
             if lower == "com.superlogical.rex" || lower.contains("superlogical.rex") { return "Rex" }
             if lower.contains("alacritty") { return "Alacritty" }
             if lower.contains("wezterm") { return "WezTerm" }
