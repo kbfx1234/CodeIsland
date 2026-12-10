@@ -3737,23 +3737,49 @@ private struct SessionListFooter: View {
         if content.quotaMessage, let error {
             QuotaFooterMessage(error: error)
         }
-        if showUsageStats,
-           let usage = appState.kiroUsage,
-           !(usage.last5h.isEmpty && usage.today.isEmpty) {
-            KiroUsageFooterLine(usage: usage, account: kiroAccount.snapshot)
-        }
         if showUsageStats {
+            let local = appState.kiroUsage.flatMap {
+                $0.last5h.isEmpty && $0.today.isEmpty ? nil : $0
+            }
+            if local != nil || kiroAccount.snapshot != nil {
+                KiroUsageFooterLine(usage: local, account: kiroAccount.snapshot, isUsingCache: kiroAccount.isUsingCache)
+            }
             Color.clear
                 .frame(height: 0)
-                .onAppear { kiroAccount.startAutoRefresh() }
+                .onAppear {
+                    guard !RuntimeEnvironment.isRunningTests, !RuntimeEnvironment.isIsolated else { return }
+                    appState.refreshKiroUsage()
+                    kiroAccount.refreshOnExpansion()
+                }
         }
     }
 }
 
 private struct KiroUsageFooterLine: View {
-    let usage: KiroUsageScanner.Snapshot
+    let usage: KiroUsageScanner.Snapshot?
     let account: KiroAccountUsageSnapshot?
+    let isUsingCache: Bool
     @ObservedObject private var l10n = L10n.shared
+
+    private var local: (last5h: String, today: String)? {
+        guard let usage else { return nil }
+        return (
+            String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)),
+            String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits))
+        )
+    }
+
+    private var tooltip: String {
+        var lines: [String] = []
+        if let account {
+            let label = l10n[isUsingCache ? "kiro_billing_cache" : "kiro_billing_usage"]
+            lines.append("\(label) · \(format(account.currentUsage))/\(format(account.usageLimit)) credits")
+        }
+        if let local {
+            lines.append("\(l10n["kiro_local_usage"]) · \(local.last5h) · \(local.today)")
+        }
+        return lines.joined(separator: "\n")
+    }
 
     private var barColor: Color {
         guard let pct = account?.percentageUsed else { return QuotaStyle.normal }
@@ -3785,10 +3811,10 @@ private struct KiroUsageFooterLine: View {
                 Text(String(format: l10n["kiro_usage_account"], format(account.currentUsage), format(account.usageLimit)))
                     .lineLimit(1)
                     .truncationMode(.tail)
-            } else {
-                Text(String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)))
+            } else if let local {
+                Text(local.last5h)
                 Text("·").foregroundStyle(.white.opacity(0.28))
-                Text(String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits)))
+                Text(local.today)
             }
             Spacer(minLength: 0)
         }
@@ -3798,7 +3824,7 @@ private struct KiroUsageFooterLine: View {
         .padding(.top, 5)
         .padding(.bottom, 8)
         .contentShape(Rectangle())
-        .help(l10n["kiro_usage_tooltip"])
+        .help(tooltip)
     }
 
     private func format(_ value: Double) -> String { String(format: "%.2f", value) }
