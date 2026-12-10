@@ -1,5 +1,23 @@
 # Changelog
 
+## [v1.1.6] - 2026-12-10
+
+### English
+
+- Clicking a Rex card selects its tab and focuses the matching pane, including Codex and tmux sessions.
+- Jump back to Orca chat worktrees and to the matching Kiro, Codex, or Claude thread in T3 Code Desktop or T3 Code Custom.
+- Refresh local Kiro credits when session records change and check billing credits when the list opens. Kiro Desktop hooks without a session ID no longer create a shared ghost card.
+- Show an unconfirmed status when a session goes quiet without reporting an end. Jump between waiting and unread sessions from the panel or a configurable shortcut.
+- Inspect the hook socket, bridge, and latest local events in Settings, and repair hooks for an individual agent.
+
+### 中文
+
+- 点击 Rex 卡片会切换到对应标签页并聚焦窗格，支持 Codex 和 tmux 会话。
+- 点击卡片可回到 Orca 聊天工作树，或打开 T3 Code Desktop 和 T3 Code Custom 中对应的 Kiro、Codex、Claude 线程。
+- 随 Kiro 会话记录刷新本地 credits，展开列表时查询账期额度。Kiro 桌面端缺少会话 ID 的 Hook 不再生成幽灵卡片。
+- 会话静默且缺少结束事件时显示「待确认」，可在面板上或用自定义快捷键跳转等待处理和未读的会话。
+- 在设置中查看 Hook 套接字、桥接程序和最近本机事件，并按 Agent 修复 Hook。
+
 ## [v1.1.5] - 2026-12-07
 
 ### English
