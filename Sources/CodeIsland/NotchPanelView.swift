@@ -1243,6 +1243,13 @@ private struct ExpandedHeaderControls: View {
                 .accessibilityIdentifier("toggleListDensity")
                 .transition(.opacity)
             }
+            if appState.surface == .sessionList, appState.nextAttentionSessionId != nil {
+                NotchIconButton(icon: "arrow.turn.up.right",
+                                tooltip: l10n["shortcut_jumpToNextAttention"]) {
+                    appState.jumpToNextAttentionSession()
+                }
+                .accessibilityIdentifier("jumpToNextAttention")
+            }
             if showsRemoveIdle {
                 // Tinted like the banner while it is up; a second click puts it away.
                 NotchIconButton(icon: "trash",
@@ -4514,7 +4521,7 @@ private struct SessionCard: View {
                   !(session.status == .waitingApproval && approvalQueueIndex != nil),
                   let tool = session.currentTool else { return nil }
             return .tool(tool)
-        case .done, .idle, .stopped, .error:
+        case .done, .idle, .unconfirmed, .stopped, .error:
             return nil
         }
     }
@@ -4692,7 +4699,9 @@ private struct SessionCard: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 SessionStatusChip(status: cardStatus, fontSize: chipFontSize)
+                    .help(session.statusIsUnconfirmed ? L10n.shared["session_status_unconfirmed_help"] : "")
                     .layoutPriority(3)
+                if session.hasUnreadCompletion { unreadCompletionIndicator }
                 SessionIdentityLine(
                     session: session,
                     sessionId: sessionId,
@@ -4969,6 +4978,9 @@ private struct SessionCard: View {
             HStack(spacing: 8) {
                 MascotView(source: session.mascotSource, status: session.status, size: 18)
                     .frame(width: 22)
+                    .overlay(alignment: .bottomTrailing) {
+                        if session.hasUnreadCompletion { unreadCompletionIndicator }
+                    }
                 Text(session.headline(showProjectName: showProjectName).text)
                     .font(.system(size: fontSize, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.92))
@@ -5063,15 +5075,24 @@ private struct SessionCard: View {
 
     /// The row keeps one line; the hover shows who it is and the latest reply.
     private var compactTooltip: String {
-        CompactSessionRowMetrics.tooltip(
+        let detail = CompactSessionRowMetrics.tooltip(
             name: session.headline(showProjectName: showProjectName).text,
             latest: session.lastAssistantMessage.map(stripDirectives)
                 ?? session.visibleRecap?.text
                 ?? session.lastUserPrompt
         )
+        return session.statusIsUnconfirmed ? "\(L10n.shared["session_status_unconfirmed_help"])\n\(detail)" : detail
     }
 
     // MARK: Shared
+
+    private var unreadCompletionIndicator: some View {
+        Circle()
+            .fill(Color.cyan)
+            .frame(width: 5, height: 5)
+            .help(L10n.shared["session_completion_unread"])
+            .accessibilityLabel(L10n.shared["session_completion_unread"])
+    }
 
     /// Card fill with the status rail down its leading edge.
     private func cardBackground(cornerRadius: CGFloat, tint: Color? = nil) -> some View {

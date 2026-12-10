@@ -92,7 +92,15 @@ public struct SessionSnapshot: Sendable {
         "google-antigravity",
     ]
 
-    public var status: AgentStatus = .idle
+    public var status: AgentStatus = .idle {
+        didSet {
+            statusIsUnconfirmed = false
+            if status != .idle { hasUnreadCompletion = false }
+        }
+    }
+    /// No end event was available when the island stopped showing live activity.
+    public var statusIsUnconfirmed = false
+    public var hasUnreadCompletion = false
     public var currentTool: String? {
         didSet { if currentTool != oldValue { currentToolUseId = nil } }
     }

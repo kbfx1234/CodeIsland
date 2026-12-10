@@ -17,6 +17,43 @@ final class CardShortcutTests: XCTestCase {
         SettingsKey.followUpReminderMinutes,
     ]
 
+    func testAttentionJumpCyclesThroughWaitingAndUnreadLocalSessions() {
+        var unread = SessionSnapshot()
+        unread.hasUnreadCompletion = true
+        var remote = unread
+        remote.remoteHostId = "host"
+        var waiting = SessionSnapshot()
+        waiting.status = .waitingQuestion
+        appState.sessions = ["unread": unread, "waiting": waiting, "remote": remote]
+
+        XCTAssertEqual(appState.nextAttentionSessionId, "waiting")
+        appState.lastAttentionJumpSessionId = "waiting"
+        XCTAssertEqual(appState.nextAttentionSessionId, "unread")
+        appState.followUps.userJumped(to: "unread")
+        XCTAssertEqual(appState.nextAttentionSessionId, "waiting")
+        appState.sessions["waiting"]?.status = .processing
+        XCTAssertNil(appState.nextAttentionSessionId)
+    }
+
+    func testAttentionJumpMarksCompletionReadOnlyWhenValidationSucceeds() async throws {
+        var unread = SessionSnapshot()
+        unread.hasUnreadCompletion = true
+        appState.sessions["unread"] = unread
+        var activated: [String] = []
+        let first = try XCTUnwrap(appState.jumpToNextAttentionSession(
+            activate: { _, id in activated.append(id) }, checkSucceeded: { _ in false }, delays: [0]
+        ))
+        await first.value
+        XCTAssertEqual(appState.nextAttentionSessionId, "unread")
+
+        let second = try XCTUnwrap(appState.jumpToNextAttentionSession(
+            activate: { _, id in activated.append(id) }, checkSucceeded: { _ in true }, delays: [0]
+        ))
+        await second.value
+        XCTAssertEqual(activated, ["unread", "unread"])
+        XCTAssertNil(appState.nextAttentionSessionId)
+    }
+
     override func setUp() async throws {
         try await super.setUp()
         for k in keys { saved[k] = UserDefaults.standard.object(forKey: k) }

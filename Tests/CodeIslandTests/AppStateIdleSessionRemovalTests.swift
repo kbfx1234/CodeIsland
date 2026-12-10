@@ -18,13 +18,15 @@ final class AppStateIdleSessionRemovalTests: XCTestCase {
             "running": session(.running),
             "thinking": session(.processing),
             "approval": session(.waitingApproval),
+            "unconfirmed": session(.idle),
         ]
+        app.sessions["unconfirmed"]?.statusIsUnconfirmed = true
         app.surface = .completionCard(sessionId: "idle")
 
         app.removeIdleSessions()
 
         XCTAssertNil(app.sessions["idle"])
-        XCTAssertEqual(Set(app.sessions.keys), ["running", "thinking", "approval"])
+        XCTAssertEqual(Set(app.sessions.keys), ["running", "thinking", "approval", "unconfirmed"])
         XCTAssertNotEqual(app.surface, .completionCard(sessionId: "idle"))
         XCTAssertNotNil(app.manuallyRemovedSessions["idle"])
     }

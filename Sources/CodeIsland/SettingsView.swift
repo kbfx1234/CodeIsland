@@ -757,6 +757,9 @@ private struct HooksPage: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var socketHealth = HookSocketHealth.shared
     @State private var cliStatuses: [String: Bool] = [:]
+    @State private var detectedSources: Set<String> = []
+    @State private var hookConfigurations: [String: ConfigInstaller.HookConfigurationHealth] = [:]
+    @State private var hookRuntimeReady = false
     @State private var statusMessage = ""
     @State private var statusIsError = false
     @State private var refreshKey = 0
@@ -772,13 +775,15 @@ private struct HooksPage: View {
     @State private var extraDirMessageIsError = false
 
     private func refreshCLIStatuses() {
-        for cli in ConfigInstaller.allCLIs {
-            cliStatuses[cli.source] = ConfigInstaller.isInstalled(source: cli.source)
+        let sources = ConfigInstaller.allCLIs.map(\.source) + ["opencode", "mimo", "aiwork", "aiwork-cli"]
+        detectedSources = Set(sources.filter { ConfigInstaller.cliExists(source: $0) })
+        for source in sources {
+            let installed = ConfigInstaller.isInstalled(source: source)
+            cliStatuses[source] = installed
+            guard detectedSources.contains(source), source != "aiwork", source != "aiwork-cli" else { continue }
+            hookConfigurations[source] = ConfigInstaller.hookConfigurationHealth(source: source, installed: installed)
         }
-        cliStatuses["opencode"] = ConfigInstaller.isInstalled(source: "opencode")
-        cliStatuses["mimo"] = ConfigInstaller.isInstalled(source: "mimo")
-        cliStatuses["aiwork"] = ConfigInstaller.isInstalled(source: "aiwork")
-        cliStatuses["aiwork-cli"] = ConfigInstaller.isInstalled(source: "aiwork-cli")
+        hookRuntimeReady = ConfigInstaller.hookRuntimeReady
         extraDirStatuses = ConfigInstaller.extraConfigDirStatuses()
     }
 
@@ -851,29 +856,54 @@ private struct HooksPage: View {
         refreshCLIStatuses()
     }
 
-    private func statusText(installed: Bool, exists: Bool) -> String {
-        installed ? l10n["activated"] : (exists ? l10n["not_installed"] : l10n["not_detected"])
+    private func repairHooks(for source: String) {
+        guard ConfigInstaller.isEnabled(source: source) else { return }
+        let installed = ConfigInstaller.repairPrimaryHooks(source: source)
+        refreshCLIStatuses()
+        statusIsError = !installed || hookConfigurations[source] != .configured || !hookRuntimeReady
+        statusMessage = l10n[statusIsError ? "install_failed" : "hooks_installed"]
     }
 
     var body: some View {
         Form {
-            if let problem = socketHealth.problem {
-                Section {
+            Section(l10n["hook_health"]) {
+                if let problem = socketHealth.problem {
                     HookSocketProblemRow(problem: problem) { socketHealth.retryIfDown() }
+                } else {
+                    LabeledContent(l10n["hook_listener"], value: l10n[socketHealth.isListening ? "hook_listening" : "hook_not_started"])
                 }
+                LabeledContent(l10n["hook_runtime"]) {
+                    if hookRuntimeReady {
+                        Text(l10n["hook_runtime_ready"])
+                    } else {
+                        HStack {
+                            Text(l10n["hook_runtime_unavailable"])
+                                .foregroundStyle(.secondary)
+                            Button(l10n["hook_repair"]) {
+                                ConfigInstaller.repairHookRuntime()
+                                refreshCLIStatuses()
+                            }
+                        }
+                    }
+                }
+                Button(l10n["hook_check_again"], action: refreshCLIStatuses)
             }
             Section(l10n["cli_status"]) {
                 ForEach(ConfigInstaller.allCLIs, id: \.source) { cli in
                     let installed = cliStatuses[cli.source] ?? false
-                    let exists = ConfigInstaller.cliExists(source: cli.source)
+                    let exists = detectedSources.contains(cli.source)
                     CLIStatusRow(
                         name: cli.name,
                         source: cli.source,
                         configPath: cli.displayConfigPath,
                         fullPath: cli.fullPath,
                         installed: installed,
-                        exists: exists
-                    ) { enabled in applySourceToggle(source: cli.source, enabled: enabled) }
+                        exists: exists,
+                        hookConfiguration: hookConfigurations[cli.source],
+                        appState: appState,
+                        onRepair: { repairHooks(for: cli.source) },
+                        onToggle: { enabled in applySourceToggle(source: cli.source, enabled: enabled) }
+                    )
                     .id("\(cli.source)-\(refreshKey)")
                     // Extra config roots of this CLI, each with its own status.
                     ForEach(extraDirStatuses.filter { $0.dir.cli.source == cli.source }) { status in
@@ -886,53 +916,63 @@ private struct HooksPage: View {
                 }
                 // OpenCode (plugin-based, not hooks)
                 let ocInstalled = cliStatuses["opencode"] ?? false
-                let ocExists = ConfigInstaller.cliExists(source: "opencode")
+                let ocExists = detectedSources.contains("opencode")
                 CLIStatusRow(
                     name: "OpenCode",
                     source: "opencode",
                     configPath: "~/.config/opencode/config.json",
                     fullPath: NSHomeDirectory() + "/.config/opencode/config.json",
                     installed: ocInstalled,
-                    exists: ocExists
-                ) { enabled in applySourceToggle(source: "opencode", enabled: enabled) }
+                    exists: ocExists,
+                    hookConfiguration: hookConfigurations["opencode"],
+                    appState: appState,
+                    onRepair: { repairHooks(for: "opencode") },
+                    onToggle: { enabled in applySourceToggle(source: "opencode", enabled: enabled) }
+                )
                 .id("opencode-\(refreshKey)")
 
                 // MiMo Code CLI + Xiaomi MiMo desktop (one plugin, auto-loaded)
                 let mimoInstalled = cliStatuses["mimo"] ?? false
-                let mimoExists = ConfigInstaller.cliExists(source: "mimo")
+                let mimoExists = detectedSources.contains("mimo")
                 CLIStatusRow(
                     name: "MiMo Code / Xiaomi MiMo",
                     source: "mimo",
                     configPath: "~/.config/mimocode/plugins/codeisland.js",
                     fullPath: ConfigInstaller.mimoPluginPath(),
                     installed: mimoInstalled,
-                    exists: mimoExists
-                ) { enabled in applySourceToggle(source: "mimo", enabled: enabled) }
+                    exists: mimoExists,
+                    hookConfiguration: hookConfigurations["mimo"],
+                    appState: appState,
+                    onRepair: { repairHooks(for: "mimo") },
+                    onToggle: { enabled in applySourceToggle(source: "mimo", enabled: enabled) }
+                )
                 .id("mimo-\(refreshKey)")
 
                 // AiWork GUI + CLI/TUI (Agentix daemon watch — no hooks)
                 let dtInstalled = cliStatuses["aiwork"] ?? false
-                let dtExists = ConfigInstaller.cliExists(source: "aiwork")
+                let dtExists = detectedSources.contains("aiwork")
                 CLIStatusRow(
                     name: "AiWork",
                     source: "aiwork",
                     configPath: ConfigInstaller.aiworkDisplayConfigPath,
                     fullPath: ConfigInstaller.aiworkFullConfigPath,
                     installed: dtInstalled,
-                    exists: dtExists
-                ) { enabled in applySourceToggle(source: "aiwork", enabled: enabled) }
+                    exists: dtExists,
+                    onToggle: { enabled in applySourceToggle(source: "aiwork", enabled: enabled) }
+                )
                 .id("aiwork-\(refreshKey)")
 
                 let dtCliInstalled = cliStatuses["aiwork-cli"] ?? false
-                let dtCliExists = ConfigInstaller.cliExists(source: "aiwork-cli")
+                let dtCliExists = detectedSources.contains("aiwork-cli")
                 CLIStatusRow(
                     name: "AiWork CLI",
                     source: "aiwork-cli",
                     configPath: ConfigInstaller.aiworkCliDisplayConfigPath,
                     fullPath: ConfigInstaller.aiworkFullConfigPath,
                     installed: dtCliInstalled,
-                    exists: dtCliExists
-                ) { enabled in applySourceToggle(source: "aiwork-cli", enabled: enabled) }
+                    exists: dtCliExists,
+                    onToggle: { enabled in applySourceToggle(source: "aiwork-cli", enabled: enabled) }
+                )
                 .id("aiwork-cli-\(refreshKey)")
             }
 
@@ -1293,18 +1333,27 @@ private struct CLIStatusRow: View {
     let fullPath: String
     let installed: Bool
     let exists: Bool
+    let hookConfiguration: ConfigInstaller.HookConfigurationHealth?
+    var appState: AppState?
+    let onRepair: (() -> Void)?
     var onToggle: ((Bool) -> Void)?
 
     @State private var enabled: Bool
 
     init(name: String, source: String, configPath: String, fullPath: String,
-         installed: Bool, exists: Bool, onToggle: ((Bool) -> Void)? = nil) {
+         installed: Bool, exists: Bool,
+         hookConfiguration: ConfigInstaller.HookConfigurationHealth? = nil,
+         appState: AppState? = nil, onRepair: (() -> Void)? = nil,
+         onToggle: ((Bool) -> Void)? = nil) {
         self.name = name
         self.source = source
         self.configPath = configPath
         self.fullPath = fullPath
         self.installed = installed
         self.exists = exists
+        self.hookConfiguration = hookConfiguration
+        self.appState = appState
+        self.onRepair = onRepair
         self.onToggle = onToggle
         _enabled = State(initialValue: ConfigInstaller.isEnabled(source: source))
     }
@@ -1323,7 +1372,7 @@ private struct CLIStatusRow: View {
                         Text(l10n["not_detected"])
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
-                    } else if installed {
+                    } else if installed || hookConfiguration == .partial {
                         HStack(spacing: 2) {
                             Text(configPath)
                                 .font(.system(size: 11, design: .monospaced))
@@ -1338,8 +1387,27 @@ private struct CLIStatusRow: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    if exists, enabled, let hookConfiguration {
+                        Text(l10n[hookConfiguration.labelKey])
+                            .font(.caption)
+                            .foregroundStyle(hookConfiguration == .configured ? Color.secondary : Color.orange)
+                        if let appState {
+                            if let received = appState.lastLocalHookBySource[source] {
+                                Text("\(l10n["hook_last_received"]) \(received.formatted(date: .abbreviated, time: .standard))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if hookConfiguration == .configured {
+                                Text(l10n["hook_no_events"])
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
                 Spacer()
+                if exists, enabled, let hookConfiguration, hookConfiguration != .configured, let onRepair {
+                    Button(l10n[hookConfiguration == .partial ? "hook_install_missing" : "hook_repair"], action: onRepair)
+                }
                 if exists {
                     Toggle("", isOn: $enabled)
                         .labelsHidden()
@@ -3255,9 +3323,11 @@ private struct ShortcutRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(l10n["shortcut_\(action.rawValue)"])
-                Text(l10n["shortcut_\(action.rawValue)_desc"])
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if action != .jumpToNextAttention {
+                    Text(l10n["shortcut_\(action.rawValue)_desc"])
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let conflict {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -3303,5 +3373,6 @@ private struct ShortcutRow: View {
             }
         }
         .contentShape(Rectangle())
+        .help(action == .jumpToNextAttention ? l10n["shortcut_jumpToNextAttention_desc"] : "")
     }
 }

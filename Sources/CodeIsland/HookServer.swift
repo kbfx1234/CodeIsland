@@ -33,6 +33,7 @@ class HookServer {
     /// like on this Mac's, a bounded share on a remote host's.
     let limits: HookSocketLimits
     private var listener: HookSocketListener?
+    var isListening: Bool { listener != nil }
     /// Hook connections are accepted and read here, off the main thread; only
     /// a complete request is handed to the main actor (``HookSocketListener``).
     private let connectionQueue = DispatchQueue(label: "com.codeisland.hook-server", qos: .userInitiated)
@@ -585,7 +586,8 @@ class HookServer {
             toolName: event.toolName,
             viaPlugin: (event.rawJSON["_via_plugin"] as? Bool) == true,
             payloadKeys: payloadKeys,
-            promptPreview: promptPreview
+            promptPreview: promptPreview,
+            origin: origin
         )
 
         if let rawSource = event.rawJSON["_source"] as? String,

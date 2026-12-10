@@ -319,6 +319,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if let id = appState.activeSessionId, let session = appState.sessions[id] {
                 TerminalActivator.activate(session: session, sessionId: id)
             }
+        case .jumpToNextAttention:
+            appState.jumpToNextAttentionSession()
         }
     }
 

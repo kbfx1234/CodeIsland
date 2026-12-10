@@ -48,6 +48,8 @@ final class AppState {
 
     var sessions: [String: SessionSnapshot] = [:]
     var activeSessionId: String?
+    @ObservationIgnored var lastAttentionJumpSessionId: String?
+    @ObservationIgnored var attentionJumpTask: Task<Void, Never>?
     var permissionQueue: [PermissionRequest] = [] {
         didSet {
             followUps.waitingChanged()
@@ -101,6 +103,7 @@ final class AppState {
 
     @ObservationIgnored
     private(set) var recentHookEvents: [DiagnosticHookEvent] = []
+    private(set) var lastLocalHookBySource: [String: Date] = [:]
     @ObservationIgnored
     private let maxRecentHookEvents = 100
     @ObservationIgnored
@@ -114,10 +117,18 @@ final class AppState {
         toolName: String?,
         viaPlugin: Bool,
         payloadKeys: [String],
-        promptPreview: String?
+        promptPreview: String?,
+        origin: HookOrigin
     ) {
+        let now = Date()
+        if case .local = origin,
+           let source = SessionSnapshot.normalizedSupportedSource(source) {
+            // These promoted CLI variants share a configuration row with their IDE.
+            let configSource = ["cursor-cli": "cursor", "qoder-cli": "qoder"][source] ?? source
+            lastLocalHookBySource[configSource] = now
+        }
         recentHookEvents.append(DiagnosticHookEvent(
-            timestamp: Date(),
+            timestamp: now,
             source: source,
             sessionId: sessionId,
             eventName: eventName,
@@ -653,20 +664,15 @@ final class AppState {
             // says nothing about whether the turn is over (#303).
             if Self.isDaemonBackedSource(session.source) {
                 if elapsed > Self.daemonTurnSettleTimeout {
-                    sessions[key]?.status = .idle
+                    markSessionStatusUnconfirmed(key)
                 }
                 continue
             }
             guard processMonitor.isWatching(key) else { continue }
-            // Native apps write transcripts synchronously — if the transcript check below
-            // didn't find a stop marker after 30s, the session is almost certainly idle.
-            if session.isNativeAppMode, elapsed > nativeAppThinkingTimeout {
-                sessions[key]?.status = .idle
-                continue
-            }
-            // Before that, the turn's end in its transcript settles it: read
-            // off the main actor, applied when the read lands.
             if session.isNativeAppMode, elapsed >= codexTerminalTurnSettleTime {
+                if elapsed > nativeAppThinkingTimeout {
+                    markSessionStatusUnconfirmed(key)
+                }
                 checkNativeAppTurnEnded(sessionId: key, session: session, settleTime: codexTerminalTurnSettleTime)
                 continue
             }
@@ -762,9 +768,7 @@ final class AppState {
     private func settleQuietSession(_ sessionId: String, _ session: SessionSnapshot) {
         guard session.source == "kiro", !session.isRemote,
               session.status == .processing || session.status == .running else {
-            sessions[sessionId]?.status = .idle
-            sessions[sessionId]?.currentTool = nil
-            sessions[sessionId]?.toolDescription = nil
+            markSessionStatusUnconfirmed(sessionId)
             return
         }
 
@@ -782,12 +786,20 @@ final class AppState {
                 guard !isActive, let current = self.sessions[sessionId],
                       current.lastActivity == lastActivity, current.status == status,
                       current.cliPid == pid else { return }
-                self.sessions[sessionId]?.status = .idle
-                self.sessions[sessionId]?.currentTool = nil
-                self.sessions[sessionId]?.toolDescription = nil
+                self.markSessionStatusUnconfirmed(sessionId)
                 self.refreshDerivedState()
             }
         }
+    }
+
+    private func markSessionStatusUnconfirmed(_ sessionId: String) {
+        guard var session = sessions[sessionId] else { return }
+        session.status = .idle
+        session.statusIsUnconfirmed = true
+        session.hasUnreadCompletion = false
+        session.currentTool = nil
+        session.toolDescription = nil
+        sessions[sessionId] = session
     }
 
     /// Settle a native app's thinking card idle once its transcript shows
@@ -806,7 +818,8 @@ final class AppState {
                 self.nativeAppTurnReadsInFlight.remove(sessionId)
                 guard let finishedAt,
                       let current = self.sessions[sessionId],
-                      current.status == .processing,
+                      current.lastActivity == session.lastActivity,
+                      current.status == .processing || current.statusIsUnconfirmed,
                       current.currentTool == nil,
                       current.toolDescription == nil,
                       current.isNativeAppMode,
@@ -939,9 +952,7 @@ final class AppState {
         // If session was actively doing something, reset state right away so the UI
         // doesn't show a stale "running Edit" while we wait through the grace period.
         if let status = sessions[sessionId]?.status, status != .idle {
-            sessions[sessionId]?.status = .idle
-            sessions[sessionId]?.currentTool = nil
-            sessions[sessionId]?.toolDescription = nil
+            markSessionStatusUnconfirmed(sessionId)
             // Drain any pending permissions/questions — the process is gone
             drainPermissions(forSession: sessionId, reason: "process-exited")
             drainQuestions(forSession: sessionId, reason: "process-exited")
@@ -1291,6 +1302,9 @@ final class AppState {
         guard let completion = decision.completion else { return }
         // The session card reads ERROR until the next prompt.
         sessions[sessionId]?.lastTurnFailed = completion.turnFailed
+        if let session = sessions[sessionId], session.status == .idle, !session.interrupted {
+            sessions[sessionId]?.hasUnreadCompletion = true
+        }
         if case .trackCompletion(let turnFailed)? = decision.followUp {
             followUps.trackCompletion(sessionId: sessionId, turnFailed: turnFailed)
         }
@@ -3573,6 +3587,8 @@ final class AppState {
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
             snapshot.parentSessionId = p.parentSessionId
             snapshot.lastActivity = p.lastActivity
+            snapshot.statusIsUnconfirmed = p.statusIsUnconfirmed == true
+            snapshot.hasUnreadCompletion = p.hasUnreadCompletion == true
             snapshot.transcriptPath = p.transcriptPath
             snapshot.recap = p.recap
             snapshot.reasoningEffort = p.reasoningEffort
@@ -3965,7 +3981,7 @@ final class AppState {
            session.status != .waitingApproval,
            session.status != .waitingQuestion,
            !(info.source == "kiro" && session.status == .running),
-           session.status != discoveredStatus {
+           (session.status != discoveredStatus || session.statusIsUnconfirmed) {
             session.status = discoveredStatus
             if discoveredStatus == .idle {
                 session.currentTool = nil

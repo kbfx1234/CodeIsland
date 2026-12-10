@@ -33,6 +33,21 @@ final class HookServerTransportTests: XCTestCase {
     /// The remote host whose socket the tests' hooks reach.
     private static let buildBox = HookOrigin.remoteHost(id: "host-1", name: "Build Box")
 
+    func testOnlyLocalEventsUpdateHookHealth() {
+        let path = socketPath!
+        RawHook.sendAndClose(remotePayload("UserPromptSubmit", session: "remote-health"), to: path)
+        pump(until: { !self.appState.recentHookEvents.isEmpty }, "remote event never arrived")
+        XCTAssertNil(appState.lastLocalHookBySource["claude"])
+
+        let localPath = "/tmp/ci-ht-\(UUID().uuidString.prefix(8)).sock"
+        let local = HookServer(appState: appState, socketPath: localPath)
+        XCTAssertTrue(local.start())
+        defer { local.stop() }
+        let payload = #"{"hook_event_name":"UserPromptSubmit","session_id":"local-health","_source":"claude"}"#
+        RawHook.sendAndClose(payload, to: localPath)
+        pump(until: { self.appState.lastLocalHookBySource["claude"] != nil }, "local event never counted")
+    }
+
     /// A payload a remote hook installed before `_edge` sends: its own
     /// interpretation, filed under its host.
     private func remotePayload(_ event: String, session: String, extra: String = "") -> String {

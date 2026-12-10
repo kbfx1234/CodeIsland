@@ -27,6 +27,7 @@ final class HookSocketHealth: ObservableObject {
 
     /// Nil while the socket is up, or before the island first tried.
     @Published private(set) var problem: Problem?
+    var isListening: Bool { server?.isListening == true && problem == nil }
     /// The server to try again, once one has failed to start.
     private weak var server: HookServer?
     private let lstat: (String) -> stat?

@@ -114,12 +114,13 @@ struct TerminalActivator {
     static func activate(
         session: SessionSnapshot,
         sessionId: String? = nil,
-        allowHerdr: Bool = true
+        allowHerdr: Bool = true,
+        notifyJump: Bool = true
     ) {
         guard !session.isRemote else { return }
         // Every caller is a user action (click, shortcut, Buddy button): the
         // user is now dealing with this session, so its follow-ups stop.
-        if let sessionId {
+        if notifyJump, let sessionId {
             NotificationCenter.default.post(
                 name: .codeIslandDidJumpToSession, object: nil, userInfo: ["sessionId": sessionId]
             )

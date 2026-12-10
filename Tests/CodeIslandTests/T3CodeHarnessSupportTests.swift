@@ -64,12 +64,16 @@ final class T3CodeHarnessSupportTests: XCTestCase {
 
         XCTAssertEqual(appState.sessions[t3Id].map(SessionCardStatus.init), .thinking)
         XCTAssertEqual(appState.sessions[rexId].map(SessionCardStatus.init), .thinking)
-        XCTAssertEqual(appState.sessions["terminal-kiro"].map(SessionCardStatus.init), .done)
+        XCTAssertEqual(appState.sessions["terminal-kiro"].map(SessionCardStatus.init), .unconfirmed)
+        XCTAssertEqual(appState.sessions["terminal-kiro"]?.hasUnreadCompletion, false)
 
         try send("Stop", sessionId: t3Id)
         try send("Stop", sessionId: rexId)
+        try send("Stop", sessionId: "terminal-kiro")
         XCTAssertEqual(appState.sessions[t3Id].map(SessionCardStatus.init), .done)
         XCTAssertEqual(appState.sessions[rexId].map(SessionCardStatus.init), .done)
+        XCTAssertEqual(appState.sessions["terminal-kiro"].map(SessionCardStatus.init), .done)
+        XCTAssertEqual(appState.sessions["terminal-kiro"]?.hasUnreadCompletion, true)
     }
 
     // MARK: - Thread lookup

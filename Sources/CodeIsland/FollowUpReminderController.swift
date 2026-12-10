@@ -191,6 +191,9 @@ final class FollowUpReminderController {
 
     /// The pointer entered the completion card: that turn has been seen.
     func completionSeen(sessionId: String) {
+        if appState?.sessions[sessionId]?.hasUnreadCompletion == true {
+            appState?.sessions[sessionId]?.hasUnreadCompletion = false
+        }
         let key = Key(.completion, sessionId)
         hintedKeys.remove(key)
         guard scheduler.trackedKeys.contains(key) else { return }
@@ -200,6 +203,9 @@ final class FollowUpReminderController {
 
     /// The user jumped to this session's terminal: they are dealing with it.
     func userJumped(to sessionId: String) {
+        if appState?.sessions[sessionId]?.hasUnreadCompletion == true {
+            appState?.sessions[sessionId]?.hasUnreadCompletion = false
+        }
         hintedKeys = hintedKeys.filter { $0.sessionId != sessionId }
         guard scheduler.trackedKeys.contains(where: { $0.sessionId == sessionId }) else { return }
         scheduler.silenceAll(sessionId: sessionId)

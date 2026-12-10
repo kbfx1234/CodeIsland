@@ -1187,6 +1187,46 @@ struct ConfigInstaller {
         return isHooksInstalled(for: allCLIs[0], fm: fm)
     }
 
+    enum HookConfigurationHealth: String {
+        case configured
+        case partial
+        case missing
+        case codexFlagNeedsSetup
+
+        var labelKey: String { "hook_config_\(rawValue)" }
+    }
+
+    static func hookConfigurationHealth(source: String, installed: Bool) -> HookConfigurationHealth {
+        let fm = FileManager.default
+        let cli = allCLIs.first { $0.source == source }
+        if !installed {
+            if let cli, shouldPreservePartialHooks(for: cli, fm: fm) { return .partial }
+            return .missing
+        }
+        if source == "codex", let cli {
+            guard let contents = try? String(contentsOfFile: cli.dirPath + "/config.toml", encoding: .utf8),
+                  CodexHooksConfig.enablingHooks(in: contents) == contents else { return .codexFlagNeedsSetup }
+        }
+        return .configured
+    }
+
+    static var hookRuntimeReady: Bool {
+        let fm = FileManager.default
+        return fm.isExecutableFile(atPath: bridgePath) && fm.isExecutableFile(atPath: hookScriptPath)
+    }
+
+    static func repairHookRuntime() {
+        let fm = FileManager.default
+        installHookScript(fm: fm)
+        installBridgeBinary(fm: fm)
+    }
+
+    static func repairPrimaryHooks(source: String) -> Bool {
+        guard isEnabled(source: source), cliExists(source: source) else { return false }
+        repairHookRuntime()
+        return installPrimaryHooks(source: source, fm: .default)
+    }
+
     /// Check if a specific CLI's hooks are installed
     static func isInstalled(source: String) -> Bool {
         if source == "aiwork" || source == "aiwork-cli" {
@@ -1341,37 +1381,8 @@ struct ConfigInstaller {
         // Claude / Codex / Grok: the switch covers the extra config roots too.
         applySourceToggleToExtraConfigDirs(source: source, enabled: enabled, fm: fm)
         if enabled {
-            installHookScript(fm: fm)
-            installBridgeBinary(fm: fm)
-            if source == "aiwork" || source == "aiwork-cli" {
-                // Daemon session watch — no hook files; AppState starts the watcher.
-                return true
-            }
-            if source == "opencode" {
-                return installOpencodePlugin(fm: fm)
-            }
-            if source == "mimo" {
-                return installMimoPlugin(fm: fm)
-            }
-            if source == "pi" {
-                return installPiExtension(fm: fm)
-            }
-            if source == "omp" {
-                return installOmpExtension(fm: fm)
-            }
-            guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
-            if cli.source == "claude" {
-                return installClaudeHooks(cli: cli, fm: fm)
-            } else if cli.source == "traecli" {
-                return installTraecliHooks(fm: fm)
-            } else if cli.format == .hermes {
-                return installHermesHooks(fm: fm)
-            } else if cli.format == .zcode {
-                return installZcodeHooks(fm: fm)
-            } else {
-                guard installExternalHooks(cli: cli, fm: fm) else { return false }
-                return isHooksInstalled(for: cli, fm: fm)
-            }
+            repairHookRuntime()
+            return installPrimaryHooks(source: source, fm: fm)
         } else {
             if source == "aiwork" || source == "aiwork-cli" {
                 return true
@@ -1396,6 +1407,23 @@ struct ConfigInstaller {
             }
             return true
         }
+    }
+
+    private static func installPrimaryHooks(source: String, fm: FileManager) -> Bool {
+        switch source {
+        case "aiwork", "aiwork-cli": return true // Daemon monitoring has no hook config.
+        case "opencode": return installOpencodePlugin(fm: fm)
+        case "mimo": return installMimoPlugin(fm: fm)
+        case "pi": return installPiExtension(fm: fm)
+        case "omp": return installOmpExtension(fm: fm)
+        default: break
+        }
+        guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
+        if cli.source == "claude" { return installClaudeHooks(cli: cli, fm: fm) }
+        if cli.source == "traecli" { return installTraecliHooks(fm: fm) }
+        if cli.format == .hermes { return installHermesHooks(fm: fm) }
+        if cli.format == .zcode { return installZcodeHooks(fm: fm) }
+        return installExternalHooks(cli: cli, fm: fm) && isHooksInstalled(for: cli, fm: fm)
     }
 
     /// Check all installed CLIs and repair missing hooks. Returns names of repaired CLIs.
@@ -3399,7 +3427,7 @@ struct ConfigInstaller {
                let str = String(data: existing, encoding: .utf8) {
                 // Update if script doesn't contain bridge dispatcher OR version is outdated
                 let hasCurrentVersion = str.contains("# CodeIsland hook v\(hookScriptVersion)")
-                needsUpdate = !hasCurrentVersion
+                needsUpdate = !hasCurrentVersion || !fm.isExecutableFile(atPath: path)
             } else {
                 needsUpdate = true
             }
@@ -3422,23 +3450,17 @@ struct ConfigInstaller {
         guard fm.fileExists(atPath: srcPath) else { return }
 
         // Atomic replace: copy to temp file first, then rename (overwrites atomically)
-        let tmpPath = bridgePath + ".tmp.\(ProcessInfo.processInfo.processIdentifier)"
+        let tmpPath = bridgePath + ".tmp.\(UUID().uuidString)"
+        defer { try? fm.removeItem(atPath: tmpPath) }
         do {
-            try? fm.removeItem(atPath: tmpPath)
             try fm.copyItem(atPath: srcPath, toPath: tmpPath)
-            chmod(tmpPath, 0o700)
+            guard chmod(tmpPath, 0o700) == 0 else { return }
             // Strip quarantine xattr so Gatekeeper won't block the binary
             stripQuarantine(tmpPath)
-            _ = try fm.replaceItemAt(URL(fileURLWithPath: bridgePath), withItemAt: URL(fileURLWithPath: tmpPath))
+            guard rename(tmpPath, bridgePath) == 0 else { return }
         } catch {
-            // replaceItemAt fails if destination doesn't exist yet — fall back to rename
-            try? fm.moveItem(atPath: tmpPath, toPath: bridgePath)
+            return
         }
-        // 0700 whichever way it got there: replaceItemAt keeps the replaced
-        // binary's permissions, which an older build made 0755.
-        PrivateFiles.closeToOthers(bridgePath)
-        // Ensure final binary is free of quarantine (covers both paths above)
-        stripQuarantine(bridgePath)
     }
 
     /// Remove com.apple.quarantine xattr so Gatekeeper won't block the binary.
