@@ -460,11 +460,11 @@ public struct HookIntake {
             // (e.g. Cursor IDE spawning multiple parallel agent subprocesses, #148)
             // collapse onto a single session card instead of fanning into N cards
             // (one per sub-agent ppid).
-            let sessionPID = CLIProcessResolver.resolvedSessionPID(
+            guard let sessionPID = CLIProcessResolver.resolvedSessionPID(
                 immediateParentPID: immediateParentPID,
                 source: effectiveSource ?? source,
                 ancestry: coreAncestry
-            )
+            ) else { return nil }
             json["session_id"] = "\(source)-ppid-\(sessionPID)"
             sessionIdIsFallback = true
         }

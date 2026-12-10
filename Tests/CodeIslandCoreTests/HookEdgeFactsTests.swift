@@ -219,6 +219,20 @@ final class HookEdgeFactsTests: XCTestCase {
         XCTAssertNil(intake.payload["_remote_host_id"])
     }
 
+    func testMissingSessionIDDoesNotUseTheSharedKiroDesktopPID() {
+        let guiHost = HookIntake.Ancestor(pid: 4242, executablePath: "/Applications/Kiro.app/Contents/MacOS/Kiro")
+        let desktopHook = HookIntake.Facts(sourceTag: "kiro", parentPID: 4242, ancestry: [guiHost])
+        XCTAssertNil(HookIntake(stdin: ["hook_event_name": "Stop"], facts: desktopHook))
+        XCTAssertEqual(
+            HookIntake(stdin: ["hook_event_name": "Stop", "session_id": "desktop-thread"], facts: desktopHook)?.sessionId,
+            "desktop-thread"
+        )
+
+        let cli = HookIntake.Ancestor(pid: 4243, executablePath: "/opt/homebrew/bin/kiro-cli")
+        let cliHook = HookIntake.Facts(sourceTag: "kiro", parentPID: 4243, ancestry: [cli, guiHost])
+        XCTAssertEqual(HookIntake(stdin: ["hook_event_name": "Stop"], facts: cliHook)?.sessionId, "kiro-ppid-4243")
+    }
+
     func testRexEnvironmentIsForwardedForExactBlockRouting() throws {
         var intake = try XCTUnwrap(HookIntake(
             stdin: ["hook_event_name": "Stop", "session_id": "rex-event"],
