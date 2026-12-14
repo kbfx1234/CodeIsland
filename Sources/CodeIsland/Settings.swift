@@ -17,6 +17,11 @@ enum NotchHeightMode: String, CaseIterable {
     case custom = "custom"
 }
 
+enum IslandSurfaceStyle: String, CaseIterable {
+    case pureBlack = "black"
+    case frostedGlass = "glass"
+}
+
 enum SettingsKey {
     // Language
     static let appLanguage = "appLanguage"                 // "system", "en", "zh", "zh-Hant", "de", "ja", "ko", "tr"
@@ -56,6 +61,9 @@ enum SettingsKey {
     static let showAgentDetails = "showAgentDetails"
     static let notchHeightMode = "notchHeightMode"
     static let customNotchHeight = "customNotchHeight"
+    static let islandSurfaceStyle = "islandSurfaceStyle"
+    static let floatingPillOnExternalDisplay = "floatingPillOnExternalDisplay"
+    static let ambientGlowEnabled = "ambientGlowEnabled"
 
     // Sound
     static let soundEnabled = "soundEnabled"
@@ -196,6 +204,9 @@ struct SettingsDefaults {
     static let showAgentDetails = false
     static let notchHeightMode = NotchHeightMode.matchNotch.rawValue
     static let customNotchHeight = 37.0
+    static let islandSurfaceStyle = IslandSurfaceStyle.pureBlack.rawValue
+    static let floatingPillOnExternalDisplay = true
+    static let ambientGlowEnabled = true
 
     static let soundEnabled = false
     static let soundVolume = 50
@@ -301,6 +312,9 @@ class SettingsManager {
             SettingsKey.showAgentDetails: SettingsDefaults.showAgentDetails,
             SettingsKey.notchHeightMode: SettingsDefaults.notchHeightMode,
             SettingsKey.customNotchHeight: SettingsDefaults.customNotchHeight,
+            SettingsKey.islandSurfaceStyle: SettingsDefaults.islandSurfaceStyle,
+            SettingsKey.floatingPillOnExternalDisplay: SettingsDefaults.floatingPillOnExternalDisplay,
+            SettingsKey.ambientGlowEnabled: SettingsDefaults.ambientGlowEnabled,
             SettingsKey.soundEnabled: SettingsDefaults.soundEnabled,
             SettingsKey.soundVolume: SettingsDefaults.soundVolume,
             SettingsKey.soundSessionStart: SettingsDefaults.soundSessionStart,

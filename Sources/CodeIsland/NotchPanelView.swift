@@ -130,6 +130,9 @@ struct NotchPanelView: View {
     @AppStorage(SettingsKey.showSessionRecap) private var showSessionRecap = SettingsDefaults.showSessionRecap
     @AppStorage(SettingsKey.hoverExpandDelay) private var hoverExpandDelay = SettingsDefaults.hoverExpandDelay
     @AppStorage(SettingsKey.showProjectName) private var showProjectName = SettingsDefaults.showProjectName
+    @AppStorage(SettingsKey.islandSurfaceStyle) private var islandSurfaceStyle = SettingsDefaults.islandSurfaceStyle
+    @AppStorage(SettingsKey.floatingPillOnExternalDisplay) private var floatingPillOnExternalDisplay = SettingsDefaults.floatingPillOnExternalDisplay
+    @AppStorage(SettingsKey.ambientGlowEnabled) private var ambientGlowEnabled = SettingsDefaults.ambientGlowEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Delayed hover: prevents accidental expansion when mouse passes through
@@ -170,6 +173,35 @@ struct NotchPanelView: View {
     /// once the surface expands (from hover or any other path) it disappears.
     private var shouldShowPrehover: Bool {
         showBar && !shouldShowExpanded && hoverPhase == .prehover
+    }
+
+    /// On non-notched / external displays, render as a detached floating capsule
+    /// a few points below the screen top edge (inspired by Alcove / DynamicLake).
+    /// Physical-notch displays always stay anchored to the cutout.
+    private var isFloatingPill: Bool {
+        !hasNotch && floatingPillOnExternalDisplay
+    }
+
+    private var usesFrostedGlass: Bool {
+        IslandSurfaceStyle(rawValue: islandSurfaceStyle) == .frostedGlass && (shouldShowExpanded || isFloatingPill)
+    }
+
+    /// Subtle breathing rim glow color when a high-attention card is awaiting user action.
+    private var ambientGlowColor: Color? {
+        guard ambientGlowEnabled, shouldShowExpanded else { return nil }
+        switch appState.surface {
+        case .approvalCard(let sid):
+            if let pending = appState.pendingPermission(forSession: sid),
+               let risk = BashCommandRisk.assess(tool: pending.event.toolName ?? "", toolInput: pending.event.toolInput),
+               risk.severity == .high {
+                return Color(red: 1.0, green: 0.34, blue: 0.34)
+            }
+            return NotchCardPalette.permission
+        case .questionCard:
+            return Color(red: 0.35, green: 0.72, blue: 1.0)
+        default:
+            return nil
+        }
     }
 
     private var collapsedRecapTooltip: String {
@@ -432,29 +464,50 @@ struct NotchPanelView: View {
             .frame(width: panelWidth)
             .clipped()
             .background {
-                let shape = NotchPanelShape(
-                    topExtension: shouldShowExpanded ? 14 : 3,
-                    bottomRadius: shouldShowExpanded ? 24 : 12,
-                    minHeight: notchHeight
-                )
+                let isFloating = isFloatingPill
+                let shape: AnyShape = isFloating
+                    ? AnyShape(RoundedRectangle(cornerRadius: shouldShowExpanded ? 24 : notchHeight / 2, style: .continuous))
+                    : AnyShape(NotchPanelShape(
+                        topExtension: shouldShowExpanded ? 14 : 3,
+                        bottomRadius: shouldShowExpanded ? 24 : 12,
+                        minHeight: notchHeight
+                    ))
                 ZStack {
+                    if usesFrostedGlass {
+                        IslandVisualEffectView()
+                            .overlay(Color.black.opacity(shouldShowExpanded ? 0.64 : 0.72))
+                            .clipShape(shape)
+                    } else {
+                        shape.fill(.black)
+                    }
+
+                    // Subtle depth shadow for expanded panel or floating external pill
                     shape
-                        .fill(.black)
+                        .fill(.clear)
                         .shadow(
-                            color: shouldShowExpanded ? .black.opacity(0.45) : .clear,
-                            radius: shouldShowExpanded ? 14 : 0,
-                            y: shouldShowExpanded ? 6 : 0
+                            color: (shouldShowExpanded || isFloating) ? .black.opacity(shouldShowExpanded ? 0.48 : 0.32) : .clear,
+                            radius: shouldShowExpanded ? 14 : (isFloating ? 8 : 0),
+                            y: shouldShowExpanded ? 6 : (isFloating ? 3 : 0)
                         )
-                    if shouldShowExpanded {
+
+                    if let glowColor = ambientGlowColor {
+                        AmbientRimGlow(shape: shape, color: glowColor, reduceMotion: reduceMotion)
+                    } else if shouldShowExpanded || isFloating {
                         shape
                             .stroke(
                                 LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: 0.0),
-                                        .init(color: .clear, location: 0.14),
-                                        .init(color: .white.opacity(0.08), location: 0.55),
-                                        .init(color: .white.opacity(0.14), location: 1.0),
-                                    ],
+                                    stops: isFloating
+                                        ? [
+                                            .init(color: .white.opacity(0.16), location: 0.0),
+                                            .init(color: .white.opacity(0.08), location: 0.5),
+                                            .init(color: .white.opacity(0.14), location: 1.0),
+                                        ]
+                                        : [
+                                            .init(color: .clear, location: 0.0),
+                                            .init(color: .clear, location: 0.14),
+                                            .init(color: .white.opacity(0.08), location: 0.55),
+                                            .init(color: .white.opacity(0.14), location: 1.0),
+                                        ],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -464,6 +517,7 @@ struct NotchPanelView: View {
                     }
                 }
             }
+            .padding(.top, isFloatingPill ? 5 : 0)
             .offset(y: curtainOffset)
             .opacity(curtainOpacity)
             .onChange(of: showToolStatus) { _, newValue in
@@ -1485,9 +1539,9 @@ private struct ApprovalToolDetailView: View {
     var body: some View {
         Group {
             switch tool {
-            case "Bash":
-                VStack(alignment: .leading, spacing: 2) {
-                    if let cmd = toolInput?["command"] as? String {
+            case "Bash", "exec_command", "run_command", "shell":
+                VStack(alignment: .leading, spacing: 3) {
+                    if let cmd = (toolInput?["command"] as? String) ?? (toolInput?["cmd"] as? String) {
                         HStack(alignment: .top, spacing: 4) {
                             Text("$")
                                 .font(.system(size: type.body, weight: .bold, design: .monospaced))
@@ -1504,55 +1558,93 @@ private struct ApprovalToolDetailView: View {
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(maxLines)
                     }
+                    if maxLines != nil, let risk = BashCommandRisk.assess(tool: tool, toolInput: toolInput) {
+                        let color = risk.severity == .high ? NotchCardPalette.deny : NotchCardPalette.permission
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: max(8.5, type.badge - 1)))
+                            Text("\(L10n.shared[risk.severity == .high ? "risk_badge_high" : "risk_badge_caution"]) · \(L10n.shared[risk.reasonKey])")
+                                .font(.system(size: type.badge, weight: .semibold, design: .monospaced))
+                        }
+                        .foregroundStyle(color)
+                        .padding(.top, 2)
+                    }
                 }
 
             case "Edit":
-                VStack(alignment: .leading, spacing: 3) {
-                    if let fp = filePath {
-                        Text(fp)
+                let diff = ApprovalDiffBuilder.buildEditDiff(
+                    oldString: toolInput?["old_string"] as? String,
+                    newString: toolInput?["new_string"] as? String,
+                    maxRenderedLines: maxLines.map { max(4, $0 * 2) } ?? 80
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    if filePath != nil || diff.removedCount > 0 || diff.addedCount > 0 {
+                        HStack(spacing: 6) {
+                            if let fp = filePath {
+                                Text(fp)
+                                    .font(.system(size: type.caption, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                            Spacer(minLength: 4)
+                            if diff.removedCount > 0 {
+                                Text("-\(diff.removedCount)")
+                                    .font(.system(size: type.badge, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.48))
+                            }
+                            if diff.addedCount > 0 {
+                                Text("+\(diff.addedCount)")
+                                    .font(.system(size: type.badge, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color(red: 0.35, green: 0.88, blue: 0.48))
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(diff.lines) { line in
+                            diffLineRow(line)
+                        }
+                    }
+                    if diff.hiddenLineCount > 0 {
+                        Text(String(format: L10n.shared["diff_more_lines"], diff.hiddenLineCount))
                             .font(.system(size: type.caption, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
-                    if let old = toolInput?["old_string"] as? String {
-                        HStack(alignment: .top, spacing: 4) {
-                            Text("−")
-                                .font(.system(size: type.body, weight: .bold, design: .monospaced))
-                                .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4))
-                            Text(old.prefix(120))
-                                .font(.system(size: type.secondary, design: .monospaced))
-                                .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4).opacity(0.85))
-                                .lineLimit(maxLines ?? 2)
-                        }
-                    }
-                    if let new = toolInput?["new_string"] as? String {
-                        HStack(alignment: .top, spacing: 4) {
-                            Text("+")
-                                .font(.system(size: type.body, weight: .bold, design: .monospaced))
-                                .foregroundStyle(Color(red: 0.3, green: 0.85, blue: 0.4))
-                            Text(new.prefix(120))
-                                .font(.system(size: type.secondary, design: .monospaced))
-                                .foregroundStyle(Color(red: 0.3, green: 0.85, blue: 0.4).opacity(0.7))
-                                .lineLimit(maxLines ?? 2)
-                        }
+                            .foregroundStyle(.white.opacity(0.45))
                     }
                 }
 
             case "Write":
-                VStack(alignment: .leading, spacing: 3) {
-                    if let fp = filePath {
-                        Text(fp)
-                            .font(.system(size: type.caption, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
-                            .lineLimit(1)
-                            .truncationMode(.head)
+                let content = toolInput?["content"] as? String ?? ""
+                let preview = ApprovalDiffBuilder.buildWritePreview(
+                    content: content,
+                    maxRenderedLines: maxLines.map { max(4, $0) } ?? 60
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    if filePath != nil || preview.addedCount > 0 {
+                        HStack(spacing: 6) {
+                            if let fp = filePath {
+                                Text(fp)
+                                    .font(.system(size: type.caption, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                            Spacer(minLength: 4)
+                            if preview.addedCount > 0 {
+                                Text("+\(preview.addedCount)")
+                                    .font(.system(size: type.badge, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color(red: 0.35, green: 0.88, blue: 0.48))
+                            }
+                        }
                     }
-                    if let content = toolInput?["content"] as? String {
-                        Text(content.prefix(200))
-                            .font(.system(size: type.secondary, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.6))
-                            .lineLimit(maxLines ?? 4)
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(preview.lines) { line in
+                            diffLineRow(line)
+                        }
+                    }
+                    if preview.hiddenLineCount > 0 {
+                        Text(String(format: L10n.shared["diff_more_lines"], preview.hiddenLineCount))
+                            .font(.system(size: type.caption, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
                     }
                 }
 
@@ -1632,6 +1724,44 @@ private struct ApprovalToolDetailView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func diffLineRow(_ line: ApprovalDiffLine) -> some View {
+        let marker: String = switch line.kind {
+        case .removed: "−"
+        case .added: "+"
+        case .context: " "
+        }
+        let markerColor: Color = switch line.kind {
+        case .removed: Color(red: 1.0, green: 0.48, blue: 0.48)
+        case .added: Color(red: 0.35, green: 0.88, blue: 0.48)
+        case .context: .white.opacity(0.35)
+        }
+        let textColor: Color = switch line.kind {
+        case .removed: Color(red: 1.0, green: 0.68, blue: 0.68)
+        case .added: Color(red: 0.68, green: 0.95, blue: 0.74)
+        case .context: .white.opacity(0.58)
+        }
+        let rowBg: Color = switch line.kind {
+        case .removed: Color(red: 1.0, green: 0.3, blue: 0.3).opacity(0.14)
+        case .added: Color(red: 0.25, green: 0.82, blue: 0.4).opacity(0.14)
+        case .context: .clear
+        }
+        HStack(alignment: .top, spacing: 5) {
+            Text(marker)
+                .font(.system(size: type.secondary, weight: .bold, design: .monospaced))
+                .foregroundStyle(markerColor)
+                .frame(width: 9, alignment: .center)
+            Text(line.text.isEmpty ? " " : line.text)
+                .font(.system(size: type.secondary, design: .monospaced))
+                .foregroundStyle(textColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1)
+        .background(RoundedRectangle(cornerRadius: 3, style: .continuous).fill(rowBg))
     }
 }
 
@@ -2268,8 +2398,19 @@ private struct ApprovalBar: View {
             }
 
             // What is being asked
+            let bashRisk = BashCommandRisk.assess(tool: tool, toolInput: toolInput)
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 NotchCardTag(text: L10n.shared["card_permission_tag"], color: NotchCardPalette.permission, fontSize: type.badge)
+                if let risk = bashRisk {
+                    let riskColor = risk.severity == .high ? NotchCardPalette.deny : NotchCardPalette.permission
+                    let badgePrefix = L10n.shared[risk.severity == .high ? "risk_badge_high" : "risk_badge_caution"]
+                    NotchCardTag(
+                        text: "\(badgePrefix) · \(L10n.shared[risk.reasonKey])",
+                        color: riskColor,
+                        fontSize: type.badge
+                    )
+                    .help(risk.matchedToken)
+                }
                 let title = ApprovalCopy.title(tool: tool, toolInput: toolInput)
                 Text(title)
                     .font(.system(size: type.title, weight: .semibold))
@@ -2294,6 +2435,16 @@ private struct ApprovalBar: View {
             // Keep it selectable and non-jumping so users can copy commands or
             // scroll long diffs without accidentally jumping away.
             if toolInput != nil {
+                let detailBgTint: Color = switch bashRisk?.severity {
+                case .high: NotchCardPalette.deny.opacity(0.08)
+                case .caution: NotchCardPalette.permission.opacity(0.07)
+                default: Color.white.opacity(0.055)
+                }
+                let detailStrokeTint: Color = switch bashRisk?.severity {
+                case .high: NotchCardPalette.deny.opacity(0.45)
+                case .caution: NotchCardPalette.permission.opacity(0.35)
+                default: Color.white.opacity(0.08)
+                }
                 PanelFittedScrollArea(minimumHeight: Self.detailMinimumHeight(type)) {
                     ApprovalToolDetailView(tool: tool, toolInput: toolInput)
                         .textSelection(.enabled)
@@ -2303,10 +2454,10 @@ private struct ApprovalBar: View {
                 }
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.white.opacity(0.055))
+                        .fill(detailBgTint)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                                .strokeBorder(detailStrokeTint, lineWidth: bashRisk != nil ? 1.0 : 0.75)
                         )
                 )
             }
@@ -4589,6 +4740,7 @@ private struct SessionCard: View {
                     // short and never get its second line back.
                     .fixedSize(horizontal: false, vertical: isCompletion)
                 }
+
             }
         }
         .padding(.leading, 14)
@@ -4960,6 +5112,7 @@ private struct SessionCard: View {
                 .padding(.leading, 30)
                 .padding(.bottom, 8)
             }
+
         }
         .padding(.horizontal, 10)
         .background(cardBackground(
@@ -5456,6 +5609,66 @@ private struct ClaudeLogoShape: Shape {
             }
         }
         return path
+    }
+}
+
+// MARK: - Surface & Ambient Rim Glow
+
+private struct IslandVisualEffectView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .hudWindow
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
+        nsView.appearance = NSAppearance(named: .darkAqua)
+    }
+}
+
+private struct AmbientRimGlow<S: Shape>: View {
+    let shape: S
+    let color: Color
+    let reduceMotion: Bool
+    @ObservedObject private var animationGate = MascotAnimationGate.shared
+
+    var body: some View {
+        if animationGate.animationsActive && !reduceMotion {
+            FrameClock(interval: FrameTicker.step) { now in
+                let pulse = MascotMotion.glowPulse(now, period: 1.8)
+                rim(intensity: 0.35 + 0.45 * pulse)
+            }
+        } else {
+            rim(intensity: 0.55)
+        }
+    }
+
+    private func rim(intensity: Double) -> some View {
+        ZStack {
+            shape
+                .stroke(color.opacity(0.28 * intensity), lineWidth: 2.2)
+                .blur(radius: 2.5)
+            shape
+                .stroke(
+                    LinearGradient(
+                        stops: [
+                            .init(color: color.opacity(0.15 * intensity), location: 0.0),
+                            .init(color: color.opacity(0.65 * intensity), location: 0.45),
+                            .init(color: color.opacity(0.9 * intensity), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+        }
+        .allowsHitTesting(false)
     }
 }
 

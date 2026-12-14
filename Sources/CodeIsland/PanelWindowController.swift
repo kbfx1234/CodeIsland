@@ -237,6 +237,10 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     private var dragStartPanelX: CGFloat?
     private var isDraggingPanel = false
     private var localDragMonitor: Any?
+    private var localSwipeMonitor: Any?
+    private var swipeAccumX: CGFloat = 0
+    private var swipeAccumY: CGFloat = 0
+    private var swipeDidTrigger = false
     private var lastDisplayChoice = ""
     private var lastNotchHeightMode = SettingsDefaults.notchHeightMode
     private var lastCustomNotchHeight = SettingsDefaults.customNotchHeight
@@ -312,6 +316,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         }
 
         setupHorizontalDragMonitor()
+        setupSwipeGestureMonitor()
         updatePosition()
         panel.orderFrontRegardless()
         MascotAnimationGate.shared.setPanelVisible(true)
@@ -662,6 +667,73 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func setupSwipeGestureMonitor() {
+        localSwipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let panel = self.panel,
+                  event.window === panel,
+                  self.appState.surface.isExpanded,
+                  event.hasPreciseScrollingDeltas,
+                  event.momentumPhase.isEmpty else { return event }
+
+            if event.phase == .began {
+                self.swipeAccumX = 0
+                self.swipeAccumY = 0
+                self.swipeDidTrigger = false
+            } else if event.phase == .ended || event.phase == .cancelled {
+                self.swipeAccumX = 0
+                self.swipeAccumY = 0
+                self.swipeDidTrigger = false
+                return event
+            }
+
+            if self.swipeDidTrigger { return event }
+
+            // Convert scrolling delta to physical finger movement direction.
+            let dx = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+            let dy = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+            self.swipeAccumX += dx
+            self.swipeAccumY += dy
+
+            // Horizontal swipe: cycle queued approval/question cards.
+            if abs(self.swipeAccumX) > 42 && abs(self.swipeAccumX) > abs(self.swipeAccumY) * 1.4 {
+                let step = self.swipeAccumX < 0 ? 1 : -1
+                switch self.appState.surface {
+                case .approvalCard(let sid) where self.appState.permissionQueue.count > 1:
+                    self.appState.cycleApprovalCard(from: sid, step: step)
+                    self.swipeDidTrigger = true
+                    if SettingsManager.shared.hapticOnHover {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    }
+                    return nil
+                case .questionCard(let sid) where self.appState.questionQueue.count > 1:
+                    self.appState.cycleQuestionCard(from: sid, step: step)
+                    self.swipeDidTrigger = true
+                    if SettingsManager.shared.hapticOnHover {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    }
+                    return nil
+                default:
+                    break
+                }
+            }
+
+            // Upward swipe over the top header strip: collapse the island without
+            // interfering with vertical scrolling inside the list/detail body.
+            let headerStripHeight = ScreenDetector.topBarHeight(for: self.chosenScreen()) + 16
+            if self.swipeAccumY > 36 && abs(self.swipeAccumY) > abs(self.swipeAccumX) * 1.5,
+               event.locationInWindow.y >= panel.frame.height - headerStripHeight {
+                self.swipeDidTrigger = true
+                withAnimation(NotchAnimation.close) {
+                    self.appState.surface = .collapsed
+                    self.appState.cancelCompletionQueue()
+                }
+                return nil
+            }
+
+            return event
+        }
+    }
+
     /// Choose which screen to display on based on displayChoice setting
     private func chosenScreen() -> NSScreen {
         let screens = NSScreen.screens
@@ -853,6 +925,9 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             NSEvent.removeMonitor(monitor)
         }
         if let monitor = localDragMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = localSwipeMonitor {
             NSEvent.removeMonitor(monitor)
         }
     }

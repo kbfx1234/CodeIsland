@@ -1381,6 +1381,9 @@ private struct AppearancePage: View {
     @AppStorage(SettingsKey.collapsedWidthScale) private var collapsedWidthScale = SettingsDefaults.collapsedWidthScale
     @AppStorage(SettingsKey.notchHeightMode) private var notchHeightModeRaw = SettingsDefaults.notchHeightMode
     @AppStorage(SettingsKey.customNotchHeight) private var customNotchHeight = SettingsDefaults.customNotchHeight
+    @AppStorage(SettingsKey.islandSurfaceStyle) private var islandSurfaceStyle = SettingsDefaults.islandSurfaceStyle
+    @AppStorage(SettingsKey.floatingPillOnExternalDisplay) private var floatingPillOnExternalDisplay = SettingsDefaults.floatingPillOnExternalDisplay
+    @AppStorage(SettingsKey.ambientGlowEnabled) private var ambientGlowEnabled = SettingsDefaults.ambientGlowEnabled
     @AppStorage(SettingsKey.notchAnimationSpeed) private var notchAnimationSpeed = SettingsDefaults.notchAnimationSpeed
 
     private var notchHeightMode: Binding<NotchHeightMode> {
@@ -1496,6 +1499,22 @@ private struct AppearancePage: View {
                         }
                         Slider(value: $customNotchHeight, in: 15...60, step: 1)
                     }
+                }
+                Picker(l10n["island_surface_style"], selection: $islandSurfaceStyle) {
+                    Text(l10n["surface_style_black"]).tag(IslandSurfaceStyle.pureBlack.rawValue)
+                    Text(l10n["surface_style_glass"]).tag(IslandSurfaceStyle.frostedGlass.rawValue)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["floating_pill_external"], isOn: $floatingPillOnExternalDisplay)
+                    Text(l10n["floating_pill_external_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["ambient_glow_enabled"], isOn: $ambientGlowEnabled)
+                    Text(l10n["ambient_glow_enabled_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
                 }
             }
 
