@@ -3,6 +3,21 @@ import AppKit
 import CodeIslandCore
 import Yams
 
+// MARK: - Three-State Hook Intent Memory
+
+/// Persisted user intent for a CLI integration so manual opt-outs survive
+/// upgrades, startup auto-installs, periodic `verifyAndRepair()`, and
+/// one-click health repairs.
+enum HookInstallIntent: String, Codable, Equatable, Sendable {
+    /// Never explicitly toggled by the user; eligible for initial auto-install
+    /// once the tool is detected on disk.
+    case untouched
+    /// Installed / enabled by the user or initial auto-setup.
+    case installed
+    /// Explicitly disabled / uninstalled by the user — never auto-reinstalled.
+    case uninstalled
+}
+
 // MARK: - Hook Identifiers
 
 private enum HookId {
@@ -11,6 +26,11 @@ private enum HookId {
     static func isOurs(_ s: String) -> Bool {
         let lower = s.lowercased()
         return lower.contains(current) || legacyNames.contains(where: lower.contains)
+    }
+    static func isLegacy(_ s: String) -> Bool {
+        let lower = s.lowercased()
+        return legacyNames.contains(where: lower.contains)
+            || lower.contains("/.claude/hooks/codeisland-")
     }
 }
 
@@ -197,6 +217,26 @@ struct ConfigInstaller {
     // Legacy paths for migration cleanup (#32)
     private static let legacyBridgePath = NSHomeDirectory() + "/.claude/hooks/codeisland-bridge"
     private static let legacyHookScriptPath = NSHomeDirectory() + "/.claude/hooks/codeisland-hook.sh"
+
+    // Exposed read-only metadata for HookHealthInspector
+    static var bridgeBinaryPath: String { bridgePath }
+    static var hookScriptFilePath: String { hookScriptPath }
+    static var currentHookScriptVersion: Int { hookScriptVersion }
+    static var legacyFilePaths: [String] { [legacyBridgePath, legacyHookScriptPath] }
+    static var legacyHookTokens: [String] { HookId.legacyNames }
+
+    static func parseJSONConfig(at path: String, fm: FileManager = .default) -> [String: Any]? {
+        parseJSONFile(at: path, fm: fm)
+    }
+
+    static func repairBridgeAndScript(fm: FileManager = .default) {
+        prepareCodeislandDir()
+        try? fm.removeItem(atPath: legacyBridgePath)
+        try? fm.removeItem(atPath: legacyHookScriptPath)
+        removeStrayDshFile(fm: fm)
+        installHookScript(fm: fm)
+        installBridgeBinary(fm: fm)
+    }
 
     // MARK: - Codex home resolution
 
@@ -1083,22 +1123,28 @@ struct ConfigInstaller {
         installHookScript(fm: fm)
         installBridgeBinary(fm: fm)
 
-        // Install hooks for each enabled CLI
+        // Install hooks for each enabled CLI (strictly skipping `.uninstalled`)
         var ok = true
         for cli in allCLIs {
             guard isEnabled(source: cli.source) else { continue }
+            var installedOK = true
             if cli.source == "claude" {
-                if !installClaudeHooks(cli: cli, fm: fm) { ok = false }
+                installedOK = installClaudeHooks(cli: cli, fm: fm)
             } else if cli.source == "traecli" {
-                if !installTraecliHooks(fm: fm) { ok = false }
+                installedOK = installTraecliHooks(fm: fm)
             } else if cli.format == .hermes {
-                if !installHermesHooks(fm: fm) { ok = false }
+                installedOK = installHermesHooks(fm: fm)
             } else if cli.format == .zcode {
-                if !installZcodeHooks(fm: fm) { ok = false }
+                installedOK = installZcodeHooks(fm: fm)
             } else if cli.source == "pi" || cli.source == "omp" || cli.source == "openclaw" || cli.source == "dsh" {
                 continue
             } else {
-                if !installExternalHooks(cli: cli, fm: fm) { ok = false }
+                installedOK = installExternalHooks(cli: cli, fm: fm)
+            }
+            if !installedOK {
+                ok = false
+            } else if hookIntent(for: cli.source) == .untouched && cliExists(source: cli.source) {
+                setHookIntent(.installed, for: cli.source)
             }
         }
 
@@ -1118,27 +1164,47 @@ struct ConfigInstaller {
 
         // Install OpenCode plugin
         if isEnabled(source: "opencode") {
-            if !installOpencodePlugin(fm: fm) { ok = false }
+            if !installOpencodePlugin(fm: fm) {
+                ok = false
+            } else if hookIntent(for: "opencode") == .untouched && cliExists(source: "opencode") {
+                setHookIntent(.installed, for: "opencode")
+            }
         }
 
         // MiMo Code / Xiaomi MiMo: the same plugin, labelled for MiMo
         if isEnabled(source: "mimo") {
-            if !installMimoPlugin(fm: fm) { ok = false }
+            if !installMimoPlugin(fm: fm) {
+                ok = false
+            } else if hookIntent(for: "mimo") == .untouched && cliExists(source: "mimo") {
+                setHookIntent(.installed, for: "mimo")
+            }
         }
 
         // Install pi extension
         if isEnabled(source: "pi") {
-            if !installPiExtension(fm: fm) { ok = false }
+            if !installPiExtension(fm: fm) {
+                ok = false
+            } else if hookIntent(for: "pi") == .untouched && cliExists(source: "pi") {
+                setHookIntent(.installed, for: "pi")
+            }
         }
 
         // Install Oh My Pi / OMP extension
         if isEnabled(source: "omp") {
-            if !installOmpExtension(fm: fm) { ok = false }
+            if !installOmpExtension(fm: fm) {
+                ok = false
+            } else if hookIntent(for: "omp") == .untouched && cliExists(source: "omp") {
+                setHookIntent(.installed, for: "omp")
+            }
         }
 
         // Install OpenClaw plugin
         if isEnabled(source: "openclaw") {
-            if !installOpenclawPlugin(fm: fm) { ok = false }
+            if !installOpenclawPlugin(fm: fm) {
+                ok = false
+            } else if hookIntent(for: "openclaw") == .untouched && cliExists(source: "openclaw") {
+                setHookIntent(.installed, for: "openclaw")
+            }
         }
 
         return ok
@@ -1326,17 +1392,55 @@ struct ConfigInstaller {
     // Keep backward compat
     static func isCodexInstalled() -> Bool { isInstalled(source: "codex") }
 
-    /// Whether a CLI is enabled by user (UserDefaults). Default: true.
-    static func isEnabled(source: String) -> Bool {
-        let key = "cli_enabled_\(source)"
-        if UserDefaults.standard.object(forKey: key) == nil { return true }
-        return UserDefaults.standard.bool(forKey: key)
+    // MARK: - Three-State Intent Storage
+
+    static func intentKey(for source: String) -> String { "cli_intent_\(source)" }
+
+    /// Persisted three-state user intent (`untouched / installed / uninstalled`).
+    /// Migrates transparently from legacy boolean `cli_enabled_<source>` keys.
+    static func hookIntent(for source: String, defaults: UserDefaults = .standard) -> HookInstallIntent {
+        let key = intentKey(for: source)
+        if let raw = defaults.string(forKey: key),
+           let intent = HookInstallIntent(rawValue: raw) {
+            return intent
+        }
+        let legacyKey = "cli_enabled_\(source)"
+        if defaults.object(forKey: legacyKey) != nil {
+            return defaults.bool(forKey: legacyKey) ? .installed : .uninstalled
+        }
+        return .untouched
     }
 
-    /// Toggle a single CLI on/off: installs or uninstalls its hooks.
+    /// Persist a three-state intent and keep legacy `cli_enabled_<source>` in sync
+    /// for backward compatibility with older readers and tests.
+    static func setHookIntent(
+        _ intent: HookInstallIntent,
+        for source: String,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(intent.rawValue, forKey: intentKey(for: source))
+        let legacyKey = "cli_enabled_\(source)"
+        switch intent {
+        case .installed:
+            defaults.set(true, forKey: legacyKey)
+        case .uninstalled:
+            defaults.set(false, forKey: legacyKey)
+        case .untouched:
+            defaults.removeObject(forKey: legacyKey)
+        }
+    }
+
+    /// Whether a CLI is enabled by user (UserDefaults). Default: true for `.untouched`
+    /// and `.installed`; strictly false for `.uninstalled`.
+    static func isEnabled(source: String, defaults: UserDefaults = .standard) -> Bool {
+        hookIntent(for: source, defaults: defaults) != .uninstalled
+    }
+
+    /// Toggle a single CLI on/off: persists explicit `.installed` / `.uninstalled`
+    /// intent and installs or uninstalls its hooks.
     @discardableResult
     static func setEnabled(source: String, enabled: Bool) -> Bool {
-        UserDefaults.standard.set(enabled, forKey: "cli_enabled_\(source)")
+        setHookIntent(enabled ? .installed : .uninstalled, for: source)
         let fm = FileManager.default
         // Claude / Codex / Grok: the switch covers the extra config roots too.
         applySourceToggleToExtraConfigDirs(source: source, enabled: enabled, fm: fm)
@@ -1358,6 +1462,9 @@ struct ConfigInstaller {
             }
             if source == "omp" {
                 return installOmpExtension(fm: fm)
+            }
+            if source == "openclaw" {
+                return installOpenclawPlugin(fm: fm)
             }
             guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
             if cli.source == "claude" {
@@ -1383,6 +1490,8 @@ struct ConfigInstaller {
                 uninstallPiExtension(fm: fm)
             } else if source == "omp" {
                 uninstallOmpExtension(fm: fm)
+            } else if source == "openclaw" {
+                uninstallOpenclawPlugin(fm: fm)
             } else if let cli = allCLIs.first(where: { $0.source == source }) {
                 if cli.source == "traecli" {
                     uninstallTraecliHooks(fm: fm)
@@ -1395,6 +1504,40 @@ struct ConfigInstaller {
                 }
             }
             return true
+        }
+    }
+
+    /// Reinstall a single source if and only if its intent is not `.uninstalled`.
+    @discardableResult
+    static func repairEnabledSource(_ source: String) -> Bool {
+        guard isEnabled(source: source) else { return false }
+        let fm = FileManager.default
+        installHookScript(fm: fm)
+        installBridgeBinary(fm: fm)
+        if source == "opencode" { return installOpencodePlugin(fm: fm) }
+        if source == "mimo" { return installMimoPlugin(fm: fm) }
+        if source == "pi" { return installPiExtension(fm: fm) }
+        if source == "omp" { return installOmpExtension(fm: fm) }
+        if source == "openclaw" { return installOpenclawPlugin(fm: fm) }
+        guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
+        if cli.source == "claude" { return installClaudeHooks(cli: cli, fm: fm) }
+        if cli.source == "traecli" { return installTraecliHooks(fm: fm) }
+        if cli.format == .hermes { return installHermesHooks(fm: fm) }
+        if cli.format == .zcode { return installZcodeHooks(fm: fm) }
+        return installExternalHooks(cli: cli, fm: fm)
+    }
+
+    /// Strip legacy hooks from a disabled CLI without re-enabling it.
+    static func stripLegacyHooksFromDisabledCLI(_ cli: CLIConfig, fm: FileManager = .default) {
+        guard !isEnabled(source: cli.source) else { return }
+        if cli.source == "traecli" {
+            uninstallTraecliHooks(fm: fm)
+        } else if cli.format == .hermes {
+            uninstallHermesHooks(fm: fm)
+        } else if cli.format == .zcode {
+            uninstallZcodeHooks(fm: fm)
+        } else if cli.source != "pi" && cli.source != "omp" && cli.source != "openclaw" && cli.source != "dsh" {
+            uninstallHooks(cli: cli, fm: fm)
         }
     }
 

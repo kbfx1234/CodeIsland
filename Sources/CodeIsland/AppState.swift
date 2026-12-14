@@ -264,6 +264,7 @@ final class AppState {
                 claudeQuota.noteExpanded()
             } else {
                 claudeQuota.noteCollapsed()
+                showQuotaDetailPanel = false
             }
             if surface != oldValue {
                 followUps.surfaceChanged(surface)
@@ -312,6 +313,23 @@ final class AppState {
     var kiroUsage: KiroUsageScanner.Snapshot?
     /// Subscription rate limits (5h / weekly) from Anthropic — opt-in, network.
     let claudeQuota = ClaudeQuotaMonitor()
+    /// Cross-provider 80% / 90% quota threshold alerts (Claude / Codex / Kiro).
+    let quotaAlerts = QuotaAlertManager()
+    /// Whether the unified multi-provider quota detail drawer is expanded under
+    /// the session list footer.
+    var showQuotaDetailPanel = false
+
+    func evaluateQuotaAlerts() {
+        let enabled = UserDefaults.standard.object(forKey: SettingsKey.quotaAlertsEnabled) == nil
+            ? SettingsDefaults.quotaAlertsEnabled
+            : UserDefaults.standard.bool(forKey: SettingsKey.quotaAlertsEnabled)
+        quotaAlerts.evaluate(
+            claude: claudeQuota.snapshot,
+            codex: CodexQuotaStore.shared.snapshot,
+            kiro: KiroAccountUsageStore.shared.snapshot,
+            enabled: enabled
+        )
+    }
     /// Process-wide, not per-instance: the scan reads one shared history
     /// (`~/.claude`), so two concurrent runs are always duplicate work. Production
     /// has a single AppState and never noticed, but anything constructing several —
@@ -1703,6 +1721,7 @@ final class AppState {
         if primarySource != effectiveSource { primarySource = effectiveSource }
         if activeSessionCount != summary.activeSessionCount { activeSessionCount = summary.activeSessionCount }
         if totalSessionCount != summary.totalSessionCount { totalSessionCount = summary.totalSessionCount }
+
         // A banner whose cards all came back to life asks nothing any more:
         // it must not reappear if they go idle again later.
         if idleSessionRemovalRequest != nil, pendingIdleSessionRemoval == nil {

@@ -12,6 +12,7 @@ final class ClaudeQuotaMonitor {
     private(set) var lastError: ClaudeQuotaClientError?
     private(set) var scheduler: ClaudeQuotaScheduler
     private(set) var isExpanded = false
+    @ObservationIgnored var onSnapshotUpdate: ((ClaudeQuotaSnapshot) -> Void)?
 
     @ObservationIgnored private var scheduledTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight = false
@@ -160,6 +161,7 @@ final class ClaudeQuotaMonitor {
             snapshot = snap
             lastError = nil
             scheduler.recordSuccess()
+            onSnapshotUpdate?(snap)
         case .failure(let error):
             let typed = (error as? ClaudeQuotaClientError) ?? .transport(error.localizedDescription)
             lastError = typed
@@ -174,5 +176,6 @@ extension ClaudeQuotaMonitor {
     func applyPreview(_ snap: ClaudeQuotaSnapshot) {
         snapshot = snap
         lastError = nil
+        onSnapshotUpdate?(snap)
     }
 }

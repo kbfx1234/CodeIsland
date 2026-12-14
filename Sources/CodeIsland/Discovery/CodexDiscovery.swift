@@ -907,7 +907,11 @@ enum CodexDiscovery {
 
     /// Read model and recent messages from a Codex transcript file
     static func readRecentFromCodexTranscript(path: String) -> (String?, [ChatMessage]) {
-        guard let text = SessionDiscovery.readTranscriptTail(path: path) else { return (nil, []) }
+        readRecentFromCodexTranscript(path: path, limit: 3)
+    }
+
+    static func readRecentFromCodexTranscript(path: String, limit: Int) -> (String?, [ChatMessage]) {
+        guard let text = SessionDiscovery.readTranscriptTail(path: path, maxBytes: limit > 3 ? 262_144 : 131_072) else { return (nil, []) }
 
         var model: String?
         var turnModel: String?
@@ -965,15 +969,16 @@ enum CodexDiscovery {
             index += 1
         }
 
+        let cap = max(1, limit)
         var combined: [(Int, ChatMessage)] = []
-        for (i, text) in userMessages.suffix(3) {
+        for (i, text) in userMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: true, text: text)))
         }
-        for (i, text) in assistantMessages.suffix(3) {
+        for (i, text) in assistantMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: false, text: text)))
         }
         combined.sort { $0.0 < $1.0 }
-        let recent = Array(combined.suffix(3).map { $0.1 })
+        let recent = Array(combined.suffix(cap).map { $0.1 })
 
         return (turnModel ?? model, recent)
     }

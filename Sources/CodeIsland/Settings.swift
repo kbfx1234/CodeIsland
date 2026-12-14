@@ -96,6 +96,7 @@ enum SettingsKey {
     // Claude plan limits (Anthropic usage endpoint via the Claude Code login)
     static let showClaudeQuota = "showClaudeQuota"
     static let claudeQuotaChip = "claudeQuotaChip"              // ClaudeQuotaChipMode raw value
+    static let quotaAlertsEnabled = "quotaAlertsEnabled"        // 80% / 90% threshold banner alerts
 
     // Completion notification: "expand" | "glance" | "off". Successor of the
     // boolean autoExpandOnCompletion — see AppState.completionStyle migration.
@@ -227,6 +228,7 @@ struct SettingsDefaults {
     static let showUsageStats = true
     static let showClaudeQuota = false
     static let claudeQuotaChip = "auto"
+    static let quotaAlertsEnabled = true
 
     static let rotationInterval = 5
 
@@ -334,6 +336,7 @@ class SettingsManager {
             SettingsKey.showUsageStats: SettingsDefaults.showUsageStats,
             SettingsKey.showClaudeQuota: SettingsDefaults.showClaudeQuota,
             SettingsKey.claudeQuotaChip: SettingsDefaults.claudeQuotaChip,
+            SettingsKey.quotaAlertsEnabled: SettingsDefaults.quotaAlertsEnabled,
             SettingsKey.rotationInterval: SettingsDefaults.rotationInterval,
             SettingsKey.maxToolHistory: SettingsDefaults.maxToolHistory,
             SettingsKey.showTaskProgress: SettingsDefaults.showTaskProgress,

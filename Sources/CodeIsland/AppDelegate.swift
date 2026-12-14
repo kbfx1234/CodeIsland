@@ -106,6 +106,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Follow-up reminders also reach the phone / chat push channels.
         appState.connectPushToFollowUps()
+        // Evaluate 80% / 90% threshold alerts whenever Claude quota refreshes.
+        appState.claudeQuota.onSnapshotUpdate = { [weak appState] _ in
+            appState?.evaluateQuotaAlerts()
+        }
 
         panelController = PanelWindowController(appState: appState)
         panelController?.showPanel()

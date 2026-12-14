@@ -432,6 +432,7 @@ private struct GeneralPage: View {
                     }
                 }
             }
+
         }
         .formStyle(.grouped)
     }
@@ -770,6 +771,7 @@ private struct HooksPage: View {
     @State private var newExtraDirPath = ""
     @State private var extraDirMessage = ""
     @State private var extraDirMessageIsError = false
+    @State private var healthReport: HookHealthReport?
 
     private func refreshCLIStatuses() {
         for cli in ConfigInstaller.allCLIs {
@@ -780,6 +782,25 @@ private struct HooksPage: View {
         cliStatuses["aiwork"] = ConfigInstaller.isInstalled(source: "aiwork")
         cliStatuses["aiwork-cli"] = ConfigInstaller.isInstalled(source: "aiwork-cli")
         extraDirStatuses = ConfigInstaller.extraConfigDirStatuses()
+        healthReport = HookHealthInspector.inspect(l10n: l10n)
+    }
+
+    private func runHealthFixOne(_ kind: HookHealthCheckItem.Kind) {
+        guard let current = healthReport else { return }
+        let ok = HookHealthInspector.fix(kind, report: current)
+        refreshCLIStatuses()
+        refreshKey += 1
+        statusMessage = ok ? l10n["hook_health_fix_done"] : l10n["hook_health_fix_partial"]
+        statusIsError = !ok
+    }
+
+    private func runHealthFixAll() {
+        guard let current = healthReport else { return }
+        let fixed = HookHealthInspector.fixAll(report: current)
+        refreshCLIStatuses()
+        refreshKey += 1
+        statusMessage = String(format: l10n["hook_health_fix_all_done"], fixed)
+        statusIsError = false
     }
 
     // MARK: Extra config directories
@@ -857,9 +878,25 @@ private struct HooksPage: View {
 
     var body: some View {
         Form {
+            Section(l10n["hook_health_section"]) {
+                if let report = healthReport {
+                    HookHealthCardView(
+                        report: report,
+                        onRefresh: {
+                            refreshCLIStatuses()
+                            refreshKey += 1
+                        },
+                        onFixOne: { runHealthFixOne($0) },
+                        onFixAll: { runHealthFixAll() }
+                    )
+                }
+            }
             if let problem = socketHealth.problem {
                 Section {
-                    HookSocketProblemRow(problem: problem) { socketHealth.retryIfDown() }
+                    HookSocketProblemRow(problem: problem) {
+                        socketHealth.retryIfDown()
+                        refreshCLIStatuses()
+                    }
                 }
             }
             Section(l10n["cli_status"]) {
@@ -1049,21 +1086,17 @@ private struct HooksPage: View {
             Section(l10n["management"]) {
                 HStack(spacing: 8) {
                     Button {
-                        // Enable all detected CLIs before reinstalling
+                        // Reinstall all enabled/untouched detected CLIs while strictly
+                        // respecting tools the user manually turned off (.uninstalled).
                         for cli in ConfigInstaller.allCLIs where ConfigInstaller.cliExists(source: cli.source) {
-                            UserDefaults.standard.set(true, forKey: "cli_enabled_\(cli.source)")
+                            if ConfigInstaller.hookIntent(for: cli.source) == .untouched {
+                                ConfigInstaller.setHookIntent(.installed, for: cli.source)
+                            }
                         }
-                        if ConfigInstaller.cliExists(source: "opencode") {
-                            UserDefaults.standard.set(true, forKey: "cli_enabled_opencode")
-                        }
-                        if ConfigInstaller.cliExists(source: "mimo") {
-                            UserDefaults.standard.set(true, forKey: "cli_enabled_mimo")
-                        }
-                        if ConfigInstaller.cliExists(source: "aiwork") {
-                            UserDefaults.standard.set(true, forKey: "cli_enabled_aiwork")
-                        }
-                        if ConfigInstaller.cliExists(source: "aiwork-cli") {
-                            UserDefaults.standard.set(true, forKey: "cli_enabled_aiwork-cli")
+                        for source in ["opencode", "mimo", "aiwork", "aiwork-cli"] where ConfigInstaller.cliExists(source: source) {
+                            if ConfigInstaller.hookIntent(for: source) == .untouched {
+                                ConfigInstaller.setHookIntent(.installed, for: source)
+                            }
                         }
                         if ConfigInstaller.install() {
                             // Started only after install succeeds — otherwise a failed
@@ -1087,14 +1120,13 @@ private struct HooksPage: View {
                     .buttonStyle(.bordered)
 
                     Button(role: .destructive) {
-                        // Disable all CLIs before uninstalling
+                        // Persist explicit .uninstalled intent for all CLIs before uninstalling
                         for cli in ConfigInstaller.allCLIs {
-                            UserDefaults.standard.set(false, forKey: "cli_enabled_\(cli.source)")
+                            ConfigInstaller.setHookIntent(.uninstalled, for: cli.source)
                         }
-                        UserDefaults.standard.set(false, forKey: "cli_enabled_opencode")
-                        UserDefaults.standard.set(false, forKey: "cli_enabled_mimo")
-                        UserDefaults.standard.set(false, forKey: "cli_enabled_aiwork")
-                        UserDefaults.standard.set(false, forKey: "cli_enabled_aiwork-cli")
+                        for source in ["opencode", "mimo", "aiwork", "aiwork-cli"] {
+                            ConfigInstaller.setHookIntent(.uninstalled, for: source)
+                        }
                         appState?.stopAiWorkWatcher()
                         ConfigInstaller.uninstall()
                         refreshCLIStatuses()
@@ -1323,6 +1355,10 @@ private struct CLIStatusRow: View {
                         Text(l10n["not_detected"])
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
+                    } else if !enabled && ConfigInstaller.hookIntent(for: source) == .uninstalled {
+                        Text(l10n["hook_intent_disabled_by_user"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     } else if installed {
                         HStack(spacing: 2) {
                             Text(configPath)
@@ -1378,13 +1414,14 @@ private struct AppearancePage: View {
     @AppStorage(SettingsKey.showUsageStats) private var showUsageStats = SettingsDefaults.showUsageStats
     @AppStorage(SettingsKey.showClaudeQuota) private var showClaudeQuota = SettingsDefaults.showClaudeQuota
     @AppStorage(SettingsKey.claudeQuotaChip) private var claudeQuotaChip = SettingsDefaults.claudeQuotaChip
+    @AppStorage(SettingsKey.quotaAlertsEnabled) private var quotaAlertsEnabled = SettingsDefaults.quotaAlertsEnabled
     @AppStorage(SettingsKey.collapsedWidthScale) private var collapsedWidthScale = SettingsDefaults.collapsedWidthScale
     @AppStorage(SettingsKey.notchHeightMode) private var notchHeightModeRaw = SettingsDefaults.notchHeightMode
     @AppStorage(SettingsKey.customNotchHeight) private var customNotchHeight = SettingsDefaults.customNotchHeight
+    @AppStorage(SettingsKey.notchAnimationSpeed) private var notchAnimationSpeed = SettingsDefaults.notchAnimationSpeed
     @AppStorage(SettingsKey.islandSurfaceStyle) private var islandSurfaceStyle = SettingsDefaults.islandSurfaceStyle
     @AppStorage(SettingsKey.floatingPillOnExternalDisplay) private var floatingPillOnExternalDisplay = SettingsDefaults.floatingPillOnExternalDisplay
     @AppStorage(SettingsKey.ambientGlowEnabled) private var ambientGlowEnabled = SettingsDefaults.ambientGlowEnabled
-    @AppStorage(SettingsKey.notchAnimationSpeed) private var notchAnimationSpeed = SettingsDefaults.notchAnimationSpeed
 
     private var notchHeightMode: Binding<NotchHeightMode> {
         Binding(
@@ -1587,6 +1624,12 @@ private struct AppearancePage: View {
                     Text(l10n["quota_chip_weekly_model"]).tag(ClaudeQuotaChipMode.weeklyScoped.rawValue)
                 }
                 .disabled(!showClaudeQuota)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["quota_alerts_enable"], isOn: $quotaAlertsEnabled)
+                    Text(l10n["quota_alerts_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -1870,6 +1913,7 @@ private struct MascotsPage: View {
                 .onChange(of: defaultSource) { _, _ in
                     ESP32StatePublisher.shared.notifyDirty()
                 }
+
             }
 
             Section {

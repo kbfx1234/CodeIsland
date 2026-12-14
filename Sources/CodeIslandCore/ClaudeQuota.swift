@@ -83,6 +83,20 @@ public struct ClaudeQuotaLimit: Equatable, Sendable {
         /// first or is already at its limit.
         public let exhaustsIn: TimeInterval?
         public let tone: Tone
+
+        public init(
+            points: Double,
+            duration: TimeInterval,
+            projectedPercent: Double,
+            exhaustsIn: TimeInterval?,
+            tone: Tone
+        ) {
+            self.points = points
+            self.duration = duration
+            self.projectedPercent = projectedPercent
+            self.exhaustsIn = exhaustsIn
+            self.tone = tone
+        }
     }
 
     /// Pace readout, or nil without a reset time, this early in the window,

@@ -90,11 +90,16 @@ enum CursorDiscovery {
     }
 
     static func readRecentFromCursorTranscript(path: String) -> (String?, [ChatMessage]) {
+        readRecentFromCursorTranscript(path: path, limit: 3)
+    }
+
+    static func readRecentFromCursorTranscript(path: String, limit: Int) -> (String?, [ChatMessage]) {
         guard let handle = FileHandle(forReadingAtPath: path) else { return (nil, []) }
         defer { handle.closeFile() }
 
         let fileSize = handle.seekToEndOfFile()
-        let readSize: UInt64 = min(fileSize, 65536)
+        let maxBytes: UInt64 = limit > 3 ? 262_144 : 65_536
+        let readSize: UInt64 = min(fileSize, maxBytes)
         handle.seek(toFileOffset: fileSize - readSize)
         let data = handle.readDataToEndOfFile()
         guard let text = String(data: data, encoding: .utf8) else { return (nil, []) }
@@ -120,14 +125,15 @@ enum CursorDiscovery {
             index += 1
         }
 
+        let cap = max(1, limit)
         var combined: [(Int, ChatMessage)] = []
-        for (i, text) in userMessages.suffix(3) {
+        for (i, text) in userMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: true, text: text)))
         }
-        for (i, text) in assistantMessages.suffix(3) {
+        for (i, text) in assistantMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: false, text: text)))
         }
         combined.sort { $0.0 < $1.0 }
-        return (nil, Array(combined.suffix(3).map { $0.1 }))
+        return (nil, Array(combined.suffix(cap).map { $0.1 }))
     }
 }

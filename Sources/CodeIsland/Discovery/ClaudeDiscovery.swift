@@ -272,12 +272,17 @@ enum ClaudeDiscovery {
     }
 
     static func readRecentFromTranscript(path: String) -> (String?, [ChatMessage]) {
+        readRecentFromTranscript(path: path, limit: 3)
+    }
+
+    static func readRecentFromTranscript(path: String, limit: Int) -> (String?, [ChatMessage]) {
         guard let handle = FileHandle(forReadingAtPath: path) else { return (nil, []) }
         defer { handle.closeFile() }
 
-        // Read last 64KB
+        // Read last 64KB (or 256KB when fetching extended history for the drawer)
         let fileSize = handle.seekToEndOfFile()
-        let readSize: UInt64 = min(fileSize, 65536)
+        let maxBytes: UInt64 = limit > 3 ? 262_144 : 65_536
+        let readSize: UInt64 = min(fileSize, maxBytes)
         handle.seek(toFileOffset: fileSize - readSize)
         let data = handle.readDataToEndOfFile()
         guard let text = String(data: data, encoding: .utf8) else { return (nil, []) }
@@ -344,16 +349,17 @@ enum ClaudeDiscovery {
             index += 1
         }
 
-        // Build recent messages: take last few user+assistant, sorted by order, keep 3
+        // Build recent messages: take last few user+assistant, sorted by order, keep `limit`
+        let cap = max(1, limit)
         var combined: [(Int, ChatMessage)] = []
-        for (i, text) in userMessages.suffix(3) {
+        for (i, text) in userMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: true, text: text)))
         }
-        for (i, text) in assistantMessages.suffix(3) {
+        for (i, text) in assistantMessages.suffix(cap) {
             combined.append((i, ChatMessage(isUser: false, text: text)))
         }
         combined.sort { $0.0 < $1.0 }
-        let recent = Array(combined.suffix(3).map { $0.1 })
+        let recent = Array(combined.suffix(cap).map { $0.1 })
 
         return (model, recent)
     }

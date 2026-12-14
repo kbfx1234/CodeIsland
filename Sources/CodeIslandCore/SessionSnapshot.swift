@@ -139,6 +139,10 @@ public struct SessionSnapshot: Sendable {
     public var cursorPendingQuestion: String?
     /// Recent chat messages (max 3) for preview
     public var recentMessages: [ChatMessage] = []
+    /// Extended chat history (max 16) preserved for the in-card history drawer
+    /// so opening the drawer shows earlier turns even when hooks don't back a
+    /// local transcript file.
+    public var messageHistory: [ChatMessage] = []
     // Terminal info for window activation
     public var termApp: String?        // "iTerm.app", "Apple_Terminal", etc.
     public var itermSessionId: String?  // iTerm2 session ID for direct activation
@@ -489,17 +493,31 @@ public struct SessionSnapshot: Sendable {
         subagents.values.filter { $0.status != .idle }.count
     }
 
+    public static let maxMessageHistory = 16
+
     public mutating func addRecentMessage(_ msg: ChatMessage, maxCount: Int = 3) {
         recentMessages.append(msg)
         if recentMessages.count > maxCount {
             recentMessages.removeFirst(recentMessages.count - maxCount)
         }
+        appendToMessageHistory(msg)
     }
 
     public mutating func insertRecentMessage(_ msg: ChatMessage, at index: Int, maxCount: Int = 3) {
         recentMessages.insert(msg, at: index)
         if recentMessages.count > maxCount {
             recentMessages.removeFirst(recentMessages.count - maxCount)
+        }
+        appendToMessageHistory(msg)
+    }
+
+    private mutating func appendToMessageHistory(_ msg: ChatMessage) {
+        if let last = messageHistory.last, last.isUser == msg.isUser, last.text == msg.text {
+            return
+        }
+        messageHistory.append(msg)
+        if messageHistory.count > Self.maxMessageHistory {
+            messageHistory.removeFirst(messageHistory.count - Self.maxMessageHistory)
         }
     }
 

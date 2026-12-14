@@ -142,6 +142,7 @@ struct NotchPanelView: View {
     /// The remove-idle banner's height while it is up, which the session list
     /// gives up (its estimate until the first layout measures it).
     @State private var removalBannerHeight: CGFloat = 50
+    @State private var quotaAlertBannerHeight: CGFloat = 46
     /// Three-stage hover: collapsed → prehover (immediate ack) → expanded (after delay)
     @State private var hoverPhase: NotchHoverPhase = .collapsed
     /// Curtain animation for tool status toggle
@@ -438,6 +439,7 @@ struct NotchPanelView: View {
                             // button was clicked: the count follows, and the
                             // banner goes once nothing is left to remove.
                             let pending = appState.pendingIdleSessionRemoval
+                            let activeQuotaAlert = appState.quotaAlerts.activeAlert
                             if let pending {
                                 IdleSessionRemovalBanner(
                                     count: pending.cardCount,
@@ -447,13 +449,34 @@ struct NotchPanelView: View {
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { removalBannerHeight = $0 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                             }
+                            if let activeQuotaAlert {
+                                QuotaThresholdAlertBanner(
+                                    alert: activeQuotaAlert,
+                                    onInspect: {
+                                        withAnimation(NotchAnimation.micro) {
+                                            appState.showQuotaDetailPanel = true
+                                            appState.quotaAlerts.dismiss()
+                                        }
+                                    },
+                                    onDismiss: {
+                                        withAnimation(NotchAnimation.micro) {
+                                            appState.quotaAlerts.dismiss()
+                                        }
+                                    }
+                                )
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quotaAlertBannerHeight = $0 }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                            let topBannerReserve = (pending == nil ? 0 : removalBannerHeight)
+                                + (activeQuotaAlert == nil ? 0 : quotaAlertBannerHeight)
                             SessionListView(
                                 appState: appState,
                                 onlySessionId: nil,
-                                reservedHeight: pending == nil ? 0 : removalBannerHeight
+                                reservedHeight: topBannerReserve
                             )
                         }
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.pendingIdleSessionRemoval != nil)
+                        .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.quotaAlerts.activeAlert?.id)
                         .transition(.blurFade.combined(with: .move(edge: .top)))
                     case .collapsed:
                         EmptyView()
@@ -760,7 +783,8 @@ private struct CompactLeftWing: View {
                         limit: limit,
                         snapshot: snapshot,
                         stale: appState.claudeQuota.lastError != nil,
-                        showsPace: QuotaChip.paceFits(mascotSize: mascotSize)
+                        showsPace: QuotaChip.paceFits(mascotSize: mascotSize),
+                        hasAlert: appState.quotaAlerts.activeAlert != nil
                     )
                         .fixedSize()
                         .background(GeometryReader { geo in
@@ -3660,7 +3684,8 @@ private struct QuotaPaceMark: ViewModifier {
     }
 }
 
-/// Collapsed-island chip: window label, a 9pt ring, and percent with its
+/// Collapsed-island chip: window label, a compact concentric dual ring
+/// (outer 5h + inner 7d when both windows exist), and percent with its
 /// pace mark hung underneath.
 struct QuotaChip: View {
     let limit: ClaudeQuotaLimit
@@ -3668,6 +3693,8 @@ struct QuotaChip: View {
     let stale: Bool
     /// Whether the pace mark has room under the percent (see `paceFits`).
     let showsPace: Bool
+    /// True while a threshold alert (80% / 90%) is active.
+    let hasAlert: Bool
     @ObservedObject private var l10n = L10n.shared
 
     /// Longest window label the chip shows. A model-scoped window is named by
@@ -3686,17 +3713,24 @@ struct QuotaChip: View {
         return full.prefix(maxLabelLength - 1).trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    /// First-frame guess at the chip's width before it is measured: ring and
+    /// First-frame guess at the chip's width before it is measured: dual ring and
     /// percent plus the window label (10pt monospaced ≈ 6.2pt per glyph).
     static func estimatedWidth(for limit: ClaudeQuotaLimit) -> CGFloat {
-        38 + CGFloat(label(for: limit, l10n: L10n.shared).count) * 6.2
+        41 + CGFloat(label(for: limit, l10n: L10n.shared).count) * 6.2
     }
 
-    init(limit: ClaudeQuotaLimit, snapshot: ClaudeQuotaSnapshot, stale: Bool, showsPace: Bool) {
+    init(
+        limit: ClaudeQuotaLimit,
+        snapshot: ClaudeQuotaSnapshot,
+        stale: Bool,
+        showsPace: Bool,
+        hasAlert: Bool = false
+    ) {
         self.limit = limit
         self.snapshot = snapshot
         self.stale = stale
         self.showsPace = showsPace
+        self.hasAlert = hasAlert
     }
 
     /// Shared resolution for the chip's limit so the bar width and the wing
@@ -3715,20 +3749,31 @@ struct QuotaChip: View {
 
     private func chip(now: Date) -> some View {
         let color = QuotaStyle.color(limit)
+        let sessionWindow = snapshot.limit(.session)
+        let weeklyWindow = snapshot.limit(.weeklyAll) ?? snapshot.limit(.weeklyScoped)
+        let outer = sessionWindow ?? limit
+        let inner: ClaudeQuotaLimit? = (sessionWindow != nil && weeklyWindow != nil) ? weeklyWindow : nil
         return HStack(spacing: 3) {
             // Which window this is: 5h / week / model name.
             Text(Self.label(for: limit, l10n: l10n))
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.5))
                 .lineLimit(1)
-            ZStack {
-                Circle().stroke(.white.opacity(0.18), lineWidth: 2)
-                Circle()
-                    .trim(from: 0, to: min(limit.percent / 100, 1))
-                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
+            DualQuotaRing(
+                outerPercent: outer.percent,
+                outerColor: QuotaStyle.color(outer),
+                innerPercent: inner?.percent,
+                innerColor: inner.map(QuotaStyle.color) ?? .white.opacity(0.65),
+                size: 12
+            )
+            .overlay(alignment: .topTrailing) {
+                if hasAlert {
+                    Circle()
+                        .fill(limit.percent >= 90 ? QuotaStyle.critical : QuotaStyle.warning)
+                        .frame(width: 4, height: 4)
+                        .offset(x: 1.5, y: -1.5)
+                }
             }
-            .frame(width: 9, height: 9)
             Text(ClaudeQuotaFormat.percent(limit.percent))
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundStyle(color)
@@ -3859,13 +3904,16 @@ enum UsageFooterText {
     }
 }
 
-/// The session list's footer (SessionListFooterContent): plan limits first
-/// when they're on, otherwise the token totals in words.
+/// The session list's footer: unifies Claude, Codex, and Kiro quota & usage
+/// into a single clickable summary row that expands into `UnifiedQuotaDetailPanel`.
 private struct SessionListFooter: View {
     var appState: AppState
     let showUsageStats: Bool
     let showClaudeQuota: Bool
     @ObservedObject private var kiroAccount = KiroAccountUsageStore.shared
+    @ObservedObject private var codexQuota = CodexQuotaStore.shared
+    @ObservedObject private var l10n = L10n.shared
+    @State private var hoveringFooter = false
 
     var body: some View {
         let usage = UsageFooterText.shownUsage(appState.claudeUsage, enabled: showUsageStats)
@@ -3877,25 +3925,193 @@ private struct SessionListFooter: View {
             hasError: error != nil,
             hasUsage: usage != nil
         )
-        if content.limits, let snapshot {
-            QuotaFooterLine(snapshot: snapshot, error: error, usage: usage)
+        let providers = UnifiedQuotaBuilder.build(
+            claudeSnapshot: snapshot,
+            claudeError: error,
+            claudeUsage: usage,
+            showClaudeQuota: showClaudeQuota,
+            showUsageStats: showUsageStats,
+            codexSnapshot: codexQuota.snapshot,
+            codexPlanType: codexQuota.snapshot?.planType ?? codexQuota.displayProvider,
+            codexLocalUsage: codexQuota.localUsage,
+            codexError: codexQuota.error,
+            kiroAccount: kiroAccount.snapshot,
+            kiroUsage: appState.kiroUsage,
+            l10n: l10n
+        )
+
+        VStack(spacing: 0) {
+            if !providers.isEmpty {
+                Button {
+                    withAnimation(NotchAnimation.micro) {
+                        appState.showQuotaDetailPanel.toggle()
+                    }
+                } label: {
+                    if providers.count == 1, providers[0].id == "claude", content.limits, let snapshot {
+                        HStack(spacing: 0) {
+                            QuotaFooterLine(snapshot: snapshot, error: error, usage: usage)
+                            footerExpandChevron
+                                .padding(.trailing, 12)
+                        }
+                    } else if providers.count == 1, providers[0].id == "claude", content.tokens, let usage {
+                        HStack(spacing: 0) {
+                            UsageFooterLine(usage: usage)
+                            footerExpandChevron
+                                .padding(.trailing, 12)
+                        }
+                    } else {
+                        UnifiedMultiProviderFooterRow(
+                            providers: providers,
+                            claudeUsage: usage,
+                            isExpanded: appState.showQuotaDetailPanel
+                        )
+                    }
+                }
+                .buttonStyle(.plain)
+                .background(hoveringFooter ? Color.white.opacity(0.04) : Color.clear)
+                .onHover { hoveringFooter = $0 }
+                .help(l10n["quota_footer_toggle_hint"])
+
+                if appState.showQuotaDetailPanel {
+                    UnifiedQuotaDetailPanel(
+                        providers: providers,
+                        claudeUsage: usage,
+                        onRefresh: {
+                            if showClaudeQuota { appState.claudeQuota.fetchNow() }
+                            if showUsageStats {
+                                appState.refreshClaudeUsageIfStale()
+                                appState.refreshKiroUsageIfStale()
+                                if !RuntimeEnvironment.isIsolated && !RuntimeEnvironment.isRunningTests {
+                                    kiroAccount.refresh()
+                                    if ConfigInstaller.cliExists(source: "codex") {
+                                        codexQuota.refresh()
+                                    }
+                                }
+                            }
+                        },
+                        onClose: {
+                            withAnimation(NotchAnimation.micro) {
+                                appState.showQuotaDetailPanel = false
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            } else if content.quotaMessage, let error {
+                QuotaFooterMessage(error: error)
+            }
+
+            if (showUsageStats || showClaudeQuota),
+               !RuntimeEnvironment.isIsolated,
+               !RuntimeEnvironment.isRunningTests {
+                Color.clear
+                    .frame(height: 0)
+                    .onAppear {
+                        if showUsageStats {
+                            kiroAccount.startAutoRefresh()
+                        }
+                        if ConfigInstaller.cliExists(source: "codex") {
+                            codexQuota.startAutoRefresh()
+                        }
+                        appState.evaluateQuotaAlerts()
+                    }
+                    .onChange(of: kiroAccount.snapshot) { _, _ in
+                        appState.evaluateQuotaAlerts()
+                    }
+                    .onChange(of: codexQuota.snapshot) { _, _ in
+                        appState.evaluateQuotaAlerts()
+                    }
+            }
         }
-        if content.tokens, let usage {
-            UsageFooterLine(usage: usage)
+    }
+
+    private var footerExpandChevron: some View {
+        Image(systemName: appState.showQuotaDetailPanel ? "chevron.up" : "chevron.down")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(.white.opacity(hoveringFooter ? 0.72 : 0.40))
+    }
+}
+
+/// Compact single-line footer showing unified multi-provider pills (Claude / Codex / Kiro).
+private struct UnifiedMultiProviderFooterRow: View {
+    let providers: [UnifiedQuotaProvider]
+    let claudeUsage: ClaudeUsageScanner.Snapshot?
+    let isExpanded: Bool
+    @ObservedObject private var l10n = L10n.shared
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(providers) { provider in
+                        providerPill(provider)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            if let usage = claudeUsage {
+                UsageSparkline(buckets: usage.hourlyOutputTokens)
+            }
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.45))
         }
-        if content.quotaMessage, let error {
-            QuotaFooterMessage(error: error)
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .contentShape(Rectangle())
+    }
+
+    private func providerPill(_ provider: UnifiedQuotaProvider) -> some View {
+        HStack(spacing: 5) {
+            if let outer = provider.outerRingWindow {
+                DualQuotaRing(
+                    outerPercent: outer.percent,
+                    outerColor: outer.accentColor,
+                    innerPercent: provider.innerRingWindow?.percent,
+                    innerColor: provider.innerRingWindow?.accentColor ?? .white.opacity(0.65),
+                    size: 12
+                )
+            } else {
+                Circle()
+                    .fill(provider.accent)
+                    .frame(width: 6, height: 6)
+            }
+
+            Text(provider.name)
+                .fontWeight(.semibold)
+                .foregroundStyle(.white.opacity(0.78))
+
+            if !provider.windows.isEmpty {
+                let shownWindows = Array(provider.windows.prefix(2))
+                ForEach(Array(shownWindows.enumerated()), id: \.element.id) { idx, win in
+                    if idx > 0 {
+                        Text("·").foregroundStyle(.white.opacity(0.25))
+                    }
+                    HStack(spacing: 2.5) {
+                        if shownWindows.count > 1 {
+                            Text(win.label)
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        Text(ClaudeQuotaFormat.percent(win.percent))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(win.accentColor)
+                    }
+                }
+            } else if let local = provider.localSummary {
+                Text(local)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+
+            if provider.isStale {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(QuotaStyle.warning)
+            }
         }
-        if showUsageStats,
-           let usage = appState.kiroUsage,
-           !(usage.last5h.isEmpty && usage.today.isEmpty) {
-            KiroUsageFooterLine(usage: usage, account: kiroAccount.snapshot)
-        }
-        if showUsageStats {
-            Color.clear
-                .frame(height: 0)
-                .onAppear { kiroAccount.startAutoRefresh() }
-        }
+        .fixedSize()
     }
 }
 
@@ -4580,6 +4796,7 @@ private struct SessionCard: View {
     @State private var failureShakeOffset: CGFloat = 0
     @State private var jumpValidationTask: Task<Void, Never>?
     @State private var showApprovalDetails = false
+    @State private var showHistoryDrawer = false
     @AppStorage(SettingsKey.contentFontSize) private var contentFontSize = SettingsDefaults.contentFontSize
     @AppStorage(SettingsKey.aiMessageLines) private var aiMessageLines = SettingsDefaults.aiMessageLines
     @AppStorage(SettingsKey.showAgentDetails) private var showAgentDetails = SettingsDefaults.showAgentDetails
@@ -4614,6 +4831,15 @@ private struct SessionCard: View {
     private var isCompactRow: Bool { density == .compact && !isCompletion }
     private var chipFontSize: CGFloat { SessionStatusChip.fontSize(content: fontSize) }
     private var buttonFontSize: CGFloat { max(10, fontSize) }
+    private var hasInspectableHistory: Bool {
+        !session.toolHistory.isEmpty
+            || !session.messageHistory.isEmpty
+            || !session.recentMessages.isEmpty
+            || session.lastAssistantMessage != nil
+    }
+    private var hasToolFailures: Bool {
+        session.toolHistory.contains { !$0.success }
+    }
 
     /// What the card's live row shows: the running tool, or that the model is
     /// thinking. A card waiting on you shows its request instead, so only a
@@ -4671,6 +4897,18 @@ private struct SessionCard: View {
                     NSPasteboard.general.setString(cwd, forType: .string)
                 } label: {
                     Label(L10n.shared["session_copy_path"], systemImage: "doc.on.doc")
+                }
+            }
+            if !isCompletion, hasInspectableHistory {
+                Button {
+                    withAnimation(NotchAnimation.micro) {
+                        showHistoryDrawer.toggle()
+                    }
+                } label: {
+                    Label(
+                        L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"],
+                        systemImage: "clock.arrow.circlepath"
+                    )
                 }
             }
             if !isCompletion, appState.canRemoveSingleCard(sessionId) {
@@ -4741,6 +4979,11 @@ private struct SessionCard: View {
                     .fixedSize(horizontal: false, vertical: isCompletion)
                 }
 
+                if showHistoryDrawer && !isCompletion {
+                    SessionHistoryDrawerView(session: session, fontSize: fontSize)
+                        .padding(.top, 2)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
         }
         .padding(.leading, 14)
@@ -4831,6 +5074,9 @@ private struct SessionCard: View {
                     }
                     SessionTag(timeAgo(session.startTime))
                     TerminalBadge(session: session)
+                    if !isCompletion && hasInspectableHistory {
+                        historyDrawerToggleButton
+                    }
                     if hovering && !isCompletion && appState.canRemoveSingleCard(sessionId) {
                         Button {
                             withAnimation(NotchAnimation.micro) {
@@ -5101,6 +5347,9 @@ private struct SessionCard: View {
                     .frame(width: compactStatusWidth, alignment: .leading)
                 compactActivity
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if !isCompletion && hasInspectableHistory {
+                    historyDrawerToggleButton
+                }
             }
             .frame(minHeight: CompactSessionRowMetrics.rowHeight)
 
@@ -5113,6 +5362,11 @@ private struct SessionCard: View {
                 .padding(.bottom, 8)
             }
 
+            if showHistoryDrawer && !isCompletion {
+                SessionHistoryDrawerView(session: session, fontSize: fontSize)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
         .padding(.horizontal, 10)
         .background(cardBackground(
@@ -5192,6 +5446,56 @@ private struct SessionCard: View {
     }
 
     // MARK: Shared
+
+    /// Lightweight inline trigger to expand/collapse the tool timeline & full
+    /// Markdown reply history drawer directly inside this session card.
+    private var historyDrawerToggleButton: some View {
+        let toolCount = session.toolHistory.count
+        let tint: Color = hasToolFailures
+            ? Color(red: 1.0, green: 0.45, blue: 0.45)
+            : (showHistoryDrawer ? Color.white.opacity(0.92) : Color.white.opacity(hovering ? 0.72 : 0.46))
+        return Button {
+            withAnimation(NotchAnimation.micro) {
+                showHistoryDrawer.toggle()
+            }
+        } label: {
+            HStack(spacing: 3) {
+                if toolCount > 0 {
+                    Image(systemName: hasToolFailures ? "exclamationmark.circle.fill" : "wrench.and.screwdriver")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("\(toolCount)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                } else {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                Image(systemName: showHistoryDrawer ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2.5)
+            .background(
+                Capsule().fill(
+                    showHistoryDrawer
+                        ? Color.white.opacity(0.16)
+                        : (hasToolFailures
+                            ? Color(red: 1.0, green: 0.35, blue: 0.35).opacity(0.14)
+                            : Color.white.opacity(hovering ? 0.10 : 0.05))
+                )
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    showHistoryDrawer ? Color.white.opacity(0.22) : Color.white.opacity(0.08),
+                    lineWidth: 0.6
+                )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"])
+        .accessibilityLabel(L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"])
+    }
 
     /// Card fill with the status rail down its leading edge.
     private func cardBackground(cornerRadius: CGFloat, tint: Color? = nil) -> some View {
