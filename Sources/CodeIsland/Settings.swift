@@ -120,6 +120,10 @@ enum SettingsKey {
 
     // Mascot
     static let mascotSpeed = "mascotSpeed"
+    static let showMultiMascotSquad = "showMultiMascotSquad"
+
+    // Onboarding
+    static let hasCompletedOnboarding = "hasCompletedOnboarding"
 
     // Session grouping
     static let sessionGroupingMode = "sessionGroupingMode"
@@ -236,6 +240,8 @@ struct SettingsDefaults {
     static let showTaskProgress = true
 
     static let mascotSpeed = 100  // percentage: 0–300, 0 = silent
+    static let showMultiMascotSquad = true
+    static let hasCompletedOnboarding = false
 
     static let sessionGroupingMode = "all"
 
@@ -341,6 +347,8 @@ class SettingsManager {
             SettingsKey.maxToolHistory: SettingsDefaults.maxToolHistory,
             SettingsKey.showTaskProgress: SettingsDefaults.showTaskProgress,
             SettingsKey.mascotSpeed: SettingsDefaults.mascotSpeed,
+            SettingsKey.showMultiMascotSquad: SettingsDefaults.showMultiMascotSquad,
+            SettingsKey.hasCompletedOnboarding: SettingsDefaults.hasCompletedOnboarding,
             SettingsKey.sessionGroupingMode: SettingsDefaults.sessionGroupingMode,
             SettingsKey.showToolStatus: SettingsDefaults.showToolStatus,
             SettingsKey.collapsedWidthScale: SettingsDefaults.collapsedWidthScale,

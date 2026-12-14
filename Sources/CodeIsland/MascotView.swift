@@ -19,6 +19,9 @@ struct MascotView: View {
     let source: String
     let status: MascotAgentStatus
     var size: CGFloat = 27
+    /// When set on an idle mascot, animates the natural post-completion rest
+    /// transition (Celebrate → Relax → Nap).
+    var completedAt: Date? = nil
     @AppStorage(SettingsKey.mascotSpeed) private var speedPct = SettingsDefaults.mascotSpeed
     @ObservedObject private var animationGate = MascotAnimationGate.shared
 
@@ -81,6 +84,7 @@ struct MascotView: View {
                 ClawdView(status: status, size: size)
             }
         }
+        .modifier(MascotRestTransitionModifier(status: status, completedAt: completedAt, size: size))
         .environment(\.mascotSpeed, Double(speedPct) / 100.0)
         .environment(\.mascotAnimationsActive, animationGate.animationsActive)
         .environment(\.mascotAnimationEpoch, animationGate.epoch)

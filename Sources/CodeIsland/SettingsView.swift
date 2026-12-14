@@ -102,7 +102,7 @@ struct SettingsView: View {
         } detail: {
             Group {
                 switch selectedPage {
-                case .general: GeneralPage()
+                case .general: GeneralPage(appState: appState)
                 case .behavior: BehaviorPage(appState: appState)
                 case .appearance: AppearancePage()
                 case .mascots: MascotsPage()
@@ -364,13 +364,15 @@ private struct SidebarRow: View {
 // MARK: - General Page
 
 private struct GeneralPage: View {
+    var appState: AppState?
     @ObservedObject private var l10n = L10n.shared
     @AppStorage(SettingsKey.displayChoice) private var displayChoice = SettingsDefaults.displayChoice
     @AppStorage(SettingsKey.allowHorizontalDrag) private var allowHorizontalDrag = SettingsDefaults.allowHorizontalDrag
     @AppStorage(SettingsKey.avoidMenuBarIcons) private var avoidMenuBarIcons = SettingsDefaults.avoidMenuBarIcons
     @State private var launchAtLogin: Bool
 
-    init() {
+    init(appState: AppState? = nil) {
+        self.appState = appState
         _launchAtLogin = State(initialValue: SettingsManager.shared.launchAtLogin)
     }
 
@@ -433,6 +435,21 @@ private struct GeneralPage: View {
                 }
             }
 
+            Section(l10n["onboarding_section_title"]) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l10n["onboarding_reopen_title"])
+                        Text(l10n["onboarding_reopen_desc"])
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(l10n["onboarding_reopen_button"]) {
+                        OnboardingWindowController.shared.show(appState: appState)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
         }
         .formStyle(.grouped)
     }
@@ -1843,6 +1860,7 @@ private struct MascotsPage: View {
     @State private var previewStatus: AgentStatus = .processing
     @AppStorage(SettingsKey.mascotSpeed) private var mascotSpeed = SettingsDefaults.mascotSpeed
     @AppStorage(SettingsKey.defaultSource) private var defaultSource = SettingsDefaults.defaultSource
+    @AppStorage(SettingsKey.showMultiMascotSquad) private var showMultiMascotSquad = SettingsDefaults.showMultiMascotSquad
 
     private let mascotList: [(name: String, source: String, desc: String, color: Color)] = [
         ("Clawd", "claude", "Claude Code", Color(red: 0.871, green: 0.533, blue: 0.427)),
@@ -1914,6 +1932,12 @@ private struct MascotsPage: View {
                     ESP32StatePublisher.shared.notifyDirty()
                 }
 
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(l10n["multi_mascot_squad_title"], isOn: $showMultiMascotSquad)
+                    Text(l10n["multi_mascot_squad_desc"])
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Section {

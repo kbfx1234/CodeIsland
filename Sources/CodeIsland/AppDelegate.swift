@@ -113,6 +113,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         panelController = PanelWindowController(appState: appState)
         panelController?.showPanel()
+        OnboardingWindowController.shared.appState = appState
+        if OnboardingPolicy.shouldAutoPresent() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak appState] in
+                OnboardingWindowController.shared.show(appState: appState)
+            }
+        }
 
         if !isolated {
             appState.startSessionDiscovery()

@@ -318,6 +318,108 @@ final class AppState {
     /// Whether the unified multi-provider quota detail drawer is expanded under
     /// the session list footer.
     var showQuotaDetailPanel = false
+    /// Timestamp when each session most recently transitioned from active → idle,
+    /// driving the Celebrate → Relax → Nap mascot rest lifecycle.
+    var sessionCompletedAt: [String: Date] = [:]
+    @ObservationIgnored private var previousSessionStatuses: [String: AgentStatus] = [:]
+    /// True while a dragged file or screenshot hovers over the notch panel.
+    var isDraggingFileOverIsland = false
+    /// Transient confirmation toast after dropping files onto a session card.
+    var dropFeedbackMessage: String?
+    @ObservationIgnored private var dropFeedbackTask: Task<Void, Never>?
+
+    func showDropFeedback(_ message: String) {
+        dropFeedbackMessage = message
+        dropFeedbackTask?.cancel()
+        dropFeedbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            if self?.dropFeedbackMessage == message {
+                self?.dropFeedbackMessage = nil
+            }
+        }
+    }
+
+    static let onboardingDemoSessionId = "onboarding-demo"
+
+    /// Injects a safe, interactive simulated approval card onto the live Notch
+    /// Island for Step 3 of the onboarding wizard.
+    func triggerOnboardingSimulatedApproval(
+        source: String,
+        onResolved: @escaping @Sendable (Bool) -> Void
+    ) {
+        clearOnboardingDemoSession()
+        let sid = Self.onboardingDemoSessionId
+        var demo = SessionSnapshot()
+        demo.status = .waitingApproval
+        demo.source = source
+        demo.cwd = NSHomeDirectory() + "/CodeIsland-Demo"
+        demo.currentTool = "Bash"
+        demo.toolDescription = "npm test -- --watch=false"
+        demo.lastUserPrompt = "Run the unit test suite before merging"
+        demo.addRecentMessage(ChatMessage(isUser: true, text: "Run the unit test suite before merging"))
+        demo.recordTool("Read", description: "package.json", success: true, agentType: nil, maxHistory: 20)
+        demo.recordTool("Edit", description: "src/app.ts", success: true, agentType: nil, maxHistory: 20)
+        sessions[sid] = demo
+        activeSessionId = sid
+        refreshDerivedState()
+
+        let rawJSON: [String: Any] = [
+            "hook_event_name": "PermissionRequest",
+            "session_id": sid,
+            "cwd": demo.cwd ?? "",
+            "tool_name": "Bash",
+            "tool_input": ["command": "npm test -- --watch=false"],
+            "_source": source,
+        ]
+        guard let event = HookEvent(json: rawJSON) else { return }
+
+        Task { @MainActor [weak self] in
+            let responseData: Data = await withCheckedContinuation { continuation in
+                guard let self else {
+                    continuation.resume(returning: Data())
+                    return
+                }
+                let req = PermissionRequest(event: event, continuation: continuation)
+                self.permissionQueue.insert(req, at: 0)
+                self.dismissedPermissionSessionIds.remove(sid)
+                self.surface = .approvalCard(sessionId: sid)
+                self.refreshDerivedState()
+            }
+            let text = String(data: responseData, encoding: .utf8) ?? ""
+            let approved = text.contains("\"allow\"")
+            onResolved(approved)
+            guard let self else { return }
+            if var s = self.sessions[sid] {
+                s.status = .idle
+                s.currentTool = nil
+                s.toolDescription = nil
+                self.sessions[sid] = s
+                self.refreshDerivedState()
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            self.clearOnboardingDemoSession()
+        }
+    }
+
+    func clearOnboardingDemoSession() {
+        let sid = Self.onboardingDemoSessionId
+        let pending = permissionQueue.filter { ($0.event.sessionId ?? "") == sid }
+        permissionQueue.removeAll { ($0.event.sessionId ?? "") == sid }
+        for req in pending {
+            req.continuation.resume(returning: Data())
+        }
+        dismissedPermissionSessionIds.remove(sid)
+        if sessions.removeValue(forKey: sid) != nil {
+            if activeSessionId == sid {
+                activeSessionId = sessions.keys.sorted().first
+            }
+            if case .approvalCard(let current) = surface, current == sid {
+                surface = sessions.isEmpty ? .collapsed : .sessionList
+            }
+            refreshDerivedState()
+        }
+    }
 
     func evaluateQuotaAlerts() {
         let enabled = UserDefaults.standard.object(forKey: SettingsKey.quotaAlertsEnabled) == nil
@@ -1722,6 +1824,29 @@ final class AppState {
         if activeSessionCount != summary.activeSessionCount { activeSessionCount = summary.activeSessionCount }
         if totalSessionCount != summary.totalSessionCount { totalSessionCount = summary.totalSessionCount }
 
+        // Track active -> idle transitions for the Celebrate -> Relax -> Nap rest lifecycle.
+        let now = Date()
+        var nextCompletedAt = sessionCompletedAt
+        var changedCompletedAt = false
+        for (sid, snap) in sessions {
+            let prev = previousSessionStatuses[sid]
+            if snap.status == .idle {
+                if let prev, prev != .idle {
+                    nextCompletedAt[sid] = now
+                    changedCompletedAt = true
+                }
+            } else if nextCompletedAt.removeValue(forKey: sid) != nil {
+                changedCompletedAt = true
+            }
+        }
+        for sid in Array(nextCompletedAt.keys) where sessions[sid] == nil {
+            nextCompletedAt.removeValue(forKey: sid)
+            changedCompletedAt = true
+        }
+        if changedCompletedAt {
+            sessionCompletedAt = nextCompletedAt
+        }
+        previousSessionStatuses = sessions.mapValues(\.status)
         // A banner whose cards all came back to life asks nothing any more:
         // it must not reappear if they go idle again later.
         if idleSessionRemovalRequest != nil, pendingIdleSessionRemoval == nil {

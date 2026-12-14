@@ -143,6 +143,8 @@ struct NotchPanelView: View {
     /// gives up (its estimate until the first layout measures it).
     @State private var removalBannerHeight: CGFloat = 50
     @State private var quotaAlertBannerHeight: CGFloat = 46
+    @State private var dropBannerHeight: CGFloat = 34
+    @State private var isIslandDropTargeted = false
     /// Three-stage hover: collapsed → prehover (immediate ack) → expanded (after delay)
     @State private var hoverPhase: NotchHoverPhase = .collapsed
     /// Curtain animation for tool status toggle
@@ -467,8 +469,19 @@ struct NotchPanelView: View {
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quotaAlertBannerHeight = $0 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                             }
+                            let dropText: String? = appState.dropFeedbackMessage
+                                ?? (appState.isDraggingFileOverIsland ? L10n.shared["drop_hint_banner"] : nil)
+                            if let dropText {
+                                NotchDropBanner(
+                                    text: dropText,
+                                    isFeedback: appState.dropFeedbackMessage != nil
+                                )
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dropBannerHeight = $0 }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
                             let topBannerReserve = (pending == nil ? 0 : removalBannerHeight)
                                 + (activeQuotaAlert == nil ? 0 : quotaAlertBannerHeight)
+                                + (dropText == nil ? 0 : dropBannerHeight)
                             SessionListView(
                                 appState: appState,
                                 onlySessionId: nil,
@@ -477,6 +490,8 @@ struct NotchPanelView: View {
                         }
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.pendingIdleSessionRemoval != nil)
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.quotaAlerts.activeAlert?.id)
+                        .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.dropFeedbackMessage)
+                        .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.isDraggingFileOverIsland)
                         .transition(.blurFade.combined(with: .move(edge: .top)))
                     case .collapsed:
                         EmptyView()
@@ -564,6 +579,32 @@ struct NotchPanelView: View {
             .onAppear { displayedToolStatus = showToolStatus }
             .scaleEffect(shouldShowPrehover ? NotchHoverInteraction.prehoverScale : 1, anchor: .top)
             .contentShape(Rectangle())
+            .onDrop(of: NotchFileDropHandler.supportedTypes, isTargeted: $isIslandDropTargeted) { providers in
+                appState.isDraggingFileOverIsland = false
+                // Dropped onto the notch bar itself (not a specific card) -> route to the active session.
+                guard let targetId = appState.activeSessionId ?? appState.sessions.keys.sorted().first,
+                      let targetSession = appState.sessions[targetId] else { return false }
+                Task {
+                    let urls = await NotchFileDropHandler.extractFileURLs(from: providers)
+                    guard !urls.isEmpty else { return }
+                    await MainActor.run {
+                        NotchFileDropHandler.deliver(urls: urls, to: targetSession, sessionId: targetId, appState: appState)
+                    }
+                }
+                return true
+            }
+            .onChange(of: isIslandDropTargeted) { _, targeted in
+                appState.isDraggingFileOverIsland = targeted
+                if targeted, !appState.sessions.isEmpty, appState.surface == .collapsed {
+                    hoverTimer?.invalidate()
+                    hoverTimer = nil
+                    hoverPhase = .expanded
+                    withAnimation(NotchAnimation.open) {
+                        appState.surface = .sessionList
+                        appState.cancelCompletionQueue()
+                    }
+                }
+            }
             .onHover { hovering in
                 // The pointer is on the island itself — what follow-up
                 // reminders count as "reading this card" — whatever the
@@ -605,6 +646,8 @@ struct NotchPanelView: View {
                     return
                 default: break
                 }
+                // Never auto-collapse while dragging a file or screenshot over the island
+                if !hovering && appState.isDraggingFileOverIsland { return }
                 // Respect collapseOnMouseLeave setting
                 if !hovering && !SettingsManager.shared.collapseOnMouseLeave { return }
                 // Smart suppress: don't auto-expand when active session's terminal is foreground
@@ -726,10 +769,16 @@ private struct CompactLeftWing: View {
     @AppStorage(SettingsKey.showClaudeQuota) private var showClaudeQuota = SettingsDefaults.showClaudeQuota
     @AppStorage(SettingsKey.claudeQuotaChip) private var claudeQuotaChip = SettingsDefaults.claudeQuotaChip
 
+    private var displaySessionId: String? {
+        appState.rotatingSessionId ?? appState.activeSessionId ?? appState.sessions.keys.sorted().first
+    }
     private var displaySession: SessionSnapshot? {
-        let sid = appState.rotatingSessionId ?? appState.activeSessionId ?? appState.sessions.keys.sorted().first
-        guard let sid else { return nil }
+        guard let sid = displaySessionId else { return nil }
         return appState.sessions[sid]
+    }
+    private var displayCompletedAt: Date? {
+        guard displayStatus == .idle, let sid = displaySessionId else { return nil }
+        return appState.sessionCompletedAt[sid]
     }
     private var displaySource: String {
         // Honor user's configured default mascot whenever nothing is actively
@@ -759,7 +808,12 @@ private struct CompactLeftWing: View {
                     SessionGroupingTabs(mode: $groupingMode)
                 }
             } else {
-                MascotView(source: displaySource, status: displayStatus, size: mascotSize)
+                MascotView(
+                    source: displaySource,
+                    status: displayStatus,
+                    size: mascotSize,
+                    completedAt: displayCompletedAt
+                )
                     .id(displaySource)
                     .transition(.opacity)
                     .animation(.easeInOut(duration: 0.3), value: displaySource)
@@ -904,6 +958,7 @@ private struct CompactRightWing: View {
     @ObservedObject private var l10n = L10n.shared
     @AppStorage(SettingsKey.soundEnabled) private var soundEnabled = SettingsDefaults.soundEnabled
     @AppStorage(SettingsKey.showToolStatus) private var showToolStatus = SettingsDefaults.showToolStatus
+    @AppStorage(SettingsKey.showMultiMascotSquad) private var showMultiMascotSquad = SettingsDefaults.showMultiMascotSquad
     @AppStorage(SettingsKey.quietHoursEnabled) private var quietHoursEnabled = SettingsDefaults.quietHoursEnabled
     @AppStorage(SettingsKey.quietHoursStart) private var quietHoursStart = SettingsDefaults.quietHoursStart
     @AppStorage(SettingsKey.quietHoursEnd) private var quietHoursEnd = SettingsDefaults.quietHoursEnd
@@ -977,7 +1032,14 @@ private struct CompactRightWing: View {
                         .modifier(WaitingBadgePulse())
                 }
 
-                if showToolStatus {
+                if showMultiMascotSquad, appState.activeSessionCount >= 2 {
+                    let squad = MascotSquadSelection.select(from: appState.sessions)
+                    CompactMascotSquadView(
+                        members: squad.members,
+                        overflow: squad.overflow,
+                        mascotSize: 17
+                    )
+                } else if showToolStatus {
                     // Detailed mode: session count (project name is shown in center on non-notch)
                     HStack(spacing: 1) {
                         let active = appState.activeSessionCount
@@ -2879,26 +2941,42 @@ private struct QuestionBar: View {
     }
 
     private func answerField(_ text: Binding<String>, focus: FocusState<Bool>.Binding, onSubmit: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Text(">")
-                .font(.system(size: type.secondary, weight: .bold, design: .monospaced))
-                .foregroundStyle(Color(red: 0.3, green: 0.85, blue: 0.4))
-                .accessibilityHidden(true)
-            TextField(L10n.shared["type_answer"], text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: type.link))
-                .foregroundStyle(.white)
-                .focused(focus)
-                .onSubmit(onSubmit)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(">")
+                    .font(.system(size: type.secondary, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.3, green: 0.85, blue: 0.4))
+                    .accessibilityHidden(true)
+                TextField(L10n.shared["type_answer"], text: text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: type.link))
+                    .foregroundStyle(.white)
+                    .focused(focus)
+                    .onSubmit(onSubmit)
+                NativeDictationButton {
+                    NSApp.activate(ignoringOtherApps: true)
+                    focus.wrappedValue = true
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.white.opacity(0.05))
+            .cornerRadius(5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+            )
+
+            QuestionQuickReplyStrip { phrase in
+                let existing = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if existing.isEmpty {
+                    text.wrappedValue = phrase
+                } else {
+                    text.wrappedValue = existing + " " + phrase
+                }
+                focus.wrappedValue = true
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.white.opacity(0.05))
-        .cornerRadius(4)
-        .overlay(
-            RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
-        )
     }
 
     /// The card's one filled button, when the question needs one: a tap on
@@ -4797,6 +4875,7 @@ private struct SessionCard: View {
     @State private var jumpValidationTask: Task<Void, Never>?
     @State private var showApprovalDetails = false
     @State private var showHistoryDrawer = false
+    @State private var isCardDropTargeted = false
     @AppStorage(SettingsKey.contentFontSize) private var contentFontSize = SettingsDefaults.contentFontSize
     @AppStorage(SettingsKey.aiMessageLines) private var aiMessageLines = SettingsDefaults.aiMessageLines
     @AppStorage(SettingsKey.showAgentDetails) private var showAgentDetails = SettingsDefaults.showAgentDetails
@@ -4876,6 +4955,17 @@ private struct SessionCard: View {
         .contentShape(Rectangle())
         .onTapGesture { handleSessionClick() }
         .onHover { h in withAnimation(NotchAnimation.micro) { hovering = h } }
+        .onDrop(of: NotchFileDropHandler.supportedTypes, isTargeted: $isCardDropTargeted) { providers in
+            appState.isDraggingFileOverIsland = false
+            Task {
+                let urls = await NotchFileDropHandler.extractFileURLs(from: providers)
+                guard !urls.isEmpty else { return }
+                await MainActor.run {
+                    NotchFileDropHandler.deliver(urls: urls, to: session, sessionId: sessionId, appState: appState)
+                }
+            }
+            return true
+        }
         .contextMenu {
             if session.canJumpFromNotch {
                 Button {
@@ -4996,7 +5086,12 @@ private struct SessionCard: View {
     /// Character + subagent icons.
     private var mascotColumn: some View {
         VStack(spacing: 3) {
-            MascotView(source: session.mascotSource, status: session.status, size: 32)
+            MascotView(
+                source: session.mascotSource,
+                status: session.status,
+                size: 32,
+                completedAt: appState.sessionCompletedAt[sessionId]
+            )
             if showAgentDetails && !session.subagents.isEmpty {
                 let sorted = session.subagents.values.sorted { $0.startTime < $1.startTime }
                 // Grid: 4 per row, 8px icons
@@ -5332,7 +5427,12 @@ private struct SessionCard: View {
         let expands = compactExpands
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                MascotView(source: session.mascotSource, status: session.status, size: 18)
+                MascotView(
+                    source: session.mascotSource,
+                    status: session.status,
+                    size: 18,
+                    completedAt: appState.sessionCompletedAt[sessionId]
+                )
                     .frame(width: 22)
                 Text(session.headline(showProjectName: showProjectName).text)
                     .font(.system(size: fontSize, weight: .bold, design: .monospaced))
@@ -5511,7 +5611,19 @@ private struct SessionCard: View {
         }
         .clipShape(shape)
         .overlay {
-            if markedForRemoval {
+            if isCardDropTargeted {
+                shape.strokeBorder(Color(red: 0.42, green: 0.85, blue: 1.0).opacity(0.9),
+                                   style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .overlay(alignment: .topTrailing) {
+                        Text(String(format: L10n.shared["drop_onto_card_badge"], session.displayName))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color(red: 0.16, green: 0.56, blue: 0.88).opacity(0.95)))
+                            .padding(6)
+                    }
+            } else if markedForRemoval {
                 shape.strokeBorder(IdleSessionRemovalBanner.tint.opacity(0.8),
                                    style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             } else {

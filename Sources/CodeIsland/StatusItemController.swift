@@ -115,6 +115,14 @@ final class StatusItemController: NSObject {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let onboardingItem = NSMenuItem(
+            title: L10n.shared["onboarding_menu_item"],
+            action: #selector(openOnboarding),
+            keyEquivalent: ""
+        )
+        onboardingItem.target = self
+        menu.addItem(onboardingItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
@@ -148,6 +156,12 @@ final class StatusItemController: NSObject {
     @objc private func openSettings() {
         Task { @MainActor in
             SettingsWindowController.shared.show()
+        }
+    }
+
+    @objc private func openOnboarding() {
+        Task { @MainActor in
+            OnboardingWindowController.shared.show(appState: SettingsWindowController.shared.appState)
         }
     }
 
