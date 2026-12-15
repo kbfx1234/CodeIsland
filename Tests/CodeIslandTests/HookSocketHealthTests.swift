@@ -38,10 +38,12 @@ final class HookSocketHealthTests: XCTestCase {
         let path = scratch + "/island.sock"
         let server = HookServer(appState: AppState(), socketPath: path)
         let health = HookSocketHealth()
+        XCTAssertFalse(health.isListening)
         XCTAssertTrue(health.start(server))
         defer { server.stop() }
 
         XCTAssertNil(health.problem)
+        XCTAssertTrue(health.isListening)
         XCTAssertEqual(SocketPath.holder(of: path), .thisUser)
         let info = try XCTUnwrap(SocketPath.lstat(path))
         XCTAssertEqual(info.st_mode & 0o777, 0o700)

@@ -185,7 +185,7 @@ final class SubsessionRoutingTests: XCTestCase {
     func testCodexThreadGuessedFromItsProcessStillRingsInShowSeparately() throws {
         let parentPath = try writeRollout("parent.jsonl", sessionMeta: rootRollout(parentThread))
         let missing = rolloutDir.appendingPathComponent("not-yet-written.jsonl").path
-        let pid = Int(getpid())
+        let pid = Int(try startCodexPIDFixture())
         let appState = AppState()
         let server = HookServer(appState: appState)
         try deliver(codex("UserPromptSubmit", thread: parentThread, transcript: parentPath, ["prompt": "go", "_ppid": pid]), to: appState, server: server)
@@ -206,7 +206,7 @@ final class SubsessionRoutingTests: XCTestCase {
     /// another machine — and landed on a linked, quiet card.
     func testRemoteRootSharingALocalProcessIdIsNobodysChild() throws {
         setMode("merge")
-        let pid = Int(getpid())
+        let pid = Int(try startCodexPIDFixture())
         let appState = AppState()
         let server = HookServer(appState: appState)
         let localPath = try writeRollout("local.jsonl", sessionMeta: rootRollout(parentThread))

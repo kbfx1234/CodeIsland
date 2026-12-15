@@ -382,6 +382,7 @@ enum UnifiedQuotaBuilder {
         codexLocalUsage: CodexUsageScanner.Snapshot?,
         codexError: CodexQuotaFetchError?,
         kiroAccount: KiroAccountUsageSnapshot?,
+        kiroIsUsingCache: Bool,
         kiroUsage: KiroUsageScanner.Snapshot?,
         l10n: L10n,
         now: Date = Date()
@@ -545,8 +546,8 @@ enum UnifiedQuotaBuilder {
                 outerRingWindow: win,
                 innerRingWindow: nil,
                 localSummary: localText,
-                isStale: false,
-                statusMessage: nil
+                isStale: kiroIsUsingCache,
+                statusMessage: kiroIsUsingCache ? l10n["kiro_billing_cache"] : nil
             ))
         } else if hasKiroLocal, let u = kiroUsage {
             let localText = String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(u.last5h.credits))

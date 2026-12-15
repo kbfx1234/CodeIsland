@@ -10,6 +10,38 @@ final class OrcaAndZedActivationTests: XCTestCase {
 
     // MARK: - Orca
 
+    func testOrcaChatWithOnlyBundleIdSelectsItsWorktree() {
+        var session = SessionSnapshot()
+        session.source = "kiro"
+        session.termBundleId = "com.stablyai.orca"
+        session.cwd = "/Users/me/orca/workspaces/bucket/sabrefish"
+
+        XCTAssertEqual(session.terminalName, "Orca")
+        XCTAssertEqual(
+            TerminalActivator.orcaTarget(for: session),
+            .worktree("path:/Users/me/orca/workspaces/bucket/sabrefish")
+        )
+    }
+
+    func testOrcaTerminalHandleTakesPriorityOverWorktree() {
+        var session = SessionSnapshot()
+        session.orcaWorktreeId = "repo-id::/Users/me/orca/workspaces/bucket/sabrefish"
+        XCTAssertEqual(
+            TerminalActivator.orcaTarget(for: session),
+            .worktree("id:repo-id::/Users/me/orca/workspaces/bucket/sabrefish")
+        )
+        session.orcaTerminalHandle = "term_abc123"
+        XCTAssertEqual(TerminalActivator.orcaTarget(for: session), .terminal("term_abc123"))
+    }
+
+    func testRexSessionWithAWorkingDirectoryIsNotRoutedToOrca() {
+        var session = SessionSnapshot()
+        session.termBundleId = "com.superlogical.rex"
+        session.cwd = "/Users/me/orca/workspaces/bucket/sabrefish"
+
+        XCTAssertNil(TerminalActivator.orcaTarget(for: session))
+    }
+
     func testOrcaEnvIsCapturedFromTheHookPayload() throws {
         var sessions: [String: SessionSnapshot] = ["s": SessionSnapshot()]
         let event = try makeEvent([

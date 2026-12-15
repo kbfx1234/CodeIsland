@@ -48,6 +48,8 @@ final class AppState {
 
     var sessions: [String: SessionSnapshot] = [:]
     var activeSessionId: String?
+    @ObservationIgnored var lastAttentionJumpSessionId: String?
+    @ObservationIgnored var attentionJumpTask: Task<Void, Never>?
     var permissionQueue: [PermissionRequest] = [] {
         didSet {
             followUps.waitingChanged()
@@ -101,6 +103,7 @@ final class AppState {
 
     @ObservationIgnored
     private(set) var recentHookEvents: [DiagnosticHookEvent] = []
+    private(set) var lastLocalHookBySource: [String: Date] = [:]
     @ObservationIgnored
     private let maxRecentHookEvents = 100
     @ObservationIgnored
@@ -114,10 +117,18 @@ final class AppState {
         toolName: String?,
         viaPlugin: Bool,
         payloadKeys: [String],
-        promptPreview: String?
+        promptPreview: String?,
+        origin: HookOrigin
     ) {
+        let now = Date()
+        if case .local = origin,
+           let source = SessionSnapshot.normalizedSupportedSource(source) {
+            // These promoted CLI variants share a configuration row with their IDE.
+            let configSource = ["cursor-cli": "cursor", "qoder-cli": "qoder"][source] ?? source
+            lastLocalHookBySource[configSource] = now
+        }
         recentHookEvents.append(DiagnosticHookEvent(
-            timestamp: Date(),
+            timestamp: now,
             source: source,
             sessionId: sessionId,
             eventName: eventName,
@@ -240,19 +251,32 @@ final class AppState {
         questionQueue.first { ($0.event.sessionId ?? "default") == sessionId }
     }
 
-    /// 1-based position for a card's "N of M" label. The card may be showing a
-    /// request that is not the head, so the position has to be looked up. (#308)
+    var approvalCardSessionIds: [String] {
+        cardSessionIds(for: permissionQueue.map(\.event))
+    }
+
+    var questionCardSessionIds: [String] {
+        cardSessionIds(for: questionQueue.map(\.event))
+    }
+
+    /// One card per session, in the order of its first pending request.
+    private func cardSessionIds(for events: [HookEvent]) -> [String] {
+        var seen = Set<String>()
+        return events.map { $0.sessionId ?? "default" }.filter { seen.insert($0).inserted }
+    }
+
     func permissionQueuePosition(forSession sessionId: String) -> Int {
-        (permissionQueue.firstIndex { ($0.event.sessionId ?? "default") == sessionId } ?? 0) + 1
+        (approvalCardSessionIds.firstIndex(of: sessionId) ?? 0) + 1
     }
 
     func questionQueuePosition(forSession sessionId: String) -> Int {
-        (questionQueue.firstIndex { ($0.event.sessionId ?? "default") == sessionId } ?? 0) + 1
+        (questionCardSessionIds.firstIndex(of: sessionId) ?? 0) + 1
     }
     /// Preview-only: mock question payload for DebugHarness (no continuation needed)
     var previewQuestionPayload: QuestionPayload?
     var surface: IslandSurface = .collapsed {
         didSet {
+            isBrowsingApprovalQueue = false
             // Any expansion counts as "seen" for the glance completion dot.
             if surface.isExpanded, glanceCompletionActive {
                 glanceDismissTask?.cancel()
@@ -260,7 +284,6 @@ final class AppState {
             }
             if surface.isExpanded {
                 refreshClaudeUsageIfStale()
-                refreshKiroUsageIfStale()
                 claudeQuota.noteExpanded()
             } else {
                 claudeQuota.noteCollapsed()
@@ -287,6 +310,9 @@ final class AppState {
     /// is weighed like any other.
     @ObservationIgnored
     private var cardRequestId: UUID?
+
+    @ObservationIgnored
+    private var isBrowsingApprovalQueue = false
 
     /// Index of the approval the card on screen still shows, when it is
     /// still waiting and visible.
@@ -444,6 +470,7 @@ final class AppState {
     private var usageFileCache = ClaudeUsageScanner.FileCache()
     private var kiroUsageFileCache = KiroUsageScanner.FileCache()
     private var kiroUsageScanInFlight = false
+    private var kiroUsageRescanPending = false
 
     /// Glance completion mode: an agent finished while the pill was collapsed —
     /// light the dot instead of expanding. Cleared when the user expands the
@@ -502,6 +529,10 @@ final class AppState {
     private(set) lazy var discovery: SessionDiscoveryCoordinator = {
         let discovery = SessionDiscoveryCoordinator()
         discovery.onDiscovered = { [weak self] in self?.integrateDiscovered($0) }
+        discovery.onKiroUsageChanged = { [weak self] in
+            guard let self, self.surface == .sessionList else { return }
+            self.refreshKiroUsage()
+        }
         return discovery
     }()
     /// Cursor Agent Task transcripts on disk, for rebranding default-Claude
@@ -753,20 +784,15 @@ final class AppState {
             // says nothing about whether the turn is over (#303).
             if Self.isDaemonBackedSource(session.source) {
                 if elapsed > Self.daemonTurnSettleTimeout {
-                    sessions[key]?.status = .idle
+                    markSessionStatusUnconfirmed(key)
                 }
                 continue
             }
             guard processMonitor.isWatching(key) else { continue }
-            // Native apps write transcripts synchronously — if the transcript check below
-            // didn't find a stop marker after 30s, the session is almost certainly idle.
-            if session.isNativeAppMode, elapsed > nativeAppThinkingTimeout {
-                sessions[key]?.status = .idle
-                continue
-            }
-            // Before that, the turn's end in its transcript settles it: read
-            // off the main actor, applied when the read lands.
             if session.isNativeAppMode, elapsed >= codexTerminalTurnSettleTime {
+                if elapsed > nativeAppThinkingTimeout {
+                    markSessionStatusUnconfirmed(key)
+                }
                 checkNativeAppTurnEnded(sessionId: key, session: session, settleTime: codexTerminalTurnSettleTime)
                 continue
             }
@@ -862,9 +888,7 @@ final class AppState {
     private func settleQuietSession(_ sessionId: String, _ session: SessionSnapshot) {
         guard session.source == "kiro", !session.isRemote,
               session.status == .processing || session.status == .running else {
-            sessions[sessionId]?.status = .idle
-            sessions[sessionId]?.currentTool = nil
-            sessions[sessionId]?.toolDescription = nil
+            markSessionStatusUnconfirmed(sessionId)
             return
         }
 
@@ -882,12 +906,20 @@ final class AppState {
                 guard !isActive, let current = self.sessions[sessionId],
                       current.lastActivity == lastActivity, current.status == status,
                       current.cliPid == pid else { return }
-                self.sessions[sessionId]?.status = .idle
-                self.sessions[sessionId]?.currentTool = nil
-                self.sessions[sessionId]?.toolDescription = nil
+                self.markSessionStatusUnconfirmed(sessionId)
                 self.refreshDerivedState()
             }
         }
+    }
+
+    private func markSessionStatusUnconfirmed(_ sessionId: String) {
+        guard var session = sessions[sessionId] else { return }
+        session.status = .idle
+        session.statusIsUnconfirmed = true
+        session.hasUnreadCompletion = false
+        session.currentTool = nil
+        session.toolDescription = nil
+        sessions[sessionId] = session
     }
 
     /// Settle a native app's thinking card idle once its transcript shows
@@ -906,7 +938,8 @@ final class AppState {
                 self.nativeAppTurnReadsInFlight.remove(sessionId)
                 guard let finishedAt,
                       let current = self.sessions[sessionId],
-                      current.status == .processing,
+                      current.lastActivity == session.lastActivity,
+                      current.status == .processing || current.statusIsUnconfirmed,
                       current.currentTool == nil,
                       current.toolDescription == nil,
                       current.isNativeAppMode,
@@ -1039,9 +1072,7 @@ final class AppState {
         // If session was actively doing something, reset state right away so the UI
         // doesn't show a stale "running Edit" while we wait through the grace period.
         if let status = sessions[sessionId]?.status, status != .idle {
-            sessions[sessionId]?.status = .idle
-            sessions[sessionId]?.currentTool = nil
-            sessions[sessionId]?.toolDescription = nil
+            markSessionStatusUnconfirmed(sessionId)
             // Drain any pending permissions/questions — the process is gone
             drainPermissions(forSession: sessionId, reason: "process-exited")
             drainQuestions(forSession: sessionId, reason: "process-exited")
@@ -1189,18 +1220,14 @@ final class AppState {
         idleSessionRemovalRequest = nil
     }
 
-    /// Whether an individual session card is eligible for one-click removal
-    /// (idle, with no pending permission/question or live sibling work).
+    /// The one-card action is only offered when it can remove exactly one card.
     func canRemoveSingleCard(_ sessionId: String) -> Bool {
-        idleSessionRemovalSelection.sessionIDs.contains(sessionId)
+        idleSessionRemovalSelection.groups.contains([sessionId])
     }
 
-    /// Remove a single idle session (and its connected idle group, if any)
-    /// using the same tombstone semantics as bulk idle removal.
+    /// Use the bulk removal validation and tombstone semantics for one card.
     func removeSingleIdleSession(_ sessionId: String) {
-        let matchingGroups = idleSessionRemovalSelection.groups.filter { $0.contains(sessionId) }
-        guard !matchingGroups.isEmpty else { return }
-        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: matchingGroups))
+        removeIdleSessions(selection: IdleSessionRemovalSelection(groups: [[sessionId]]))
     }
 
     func removeIdleSessions(selection requested: IdleSessionRemovalSelection? = nil) {
@@ -1395,6 +1422,9 @@ final class AppState {
         guard let completion = decision.completion else { return }
         // The session card reads ERROR until the next prompt.
         sessions[sessionId]?.lastTurnFailed = completion.turnFailed
+        if let session = sessions[sessionId], session.status == .idle, !session.interrupted {
+            sessions[sessionId]?.hasUnreadCompletion = true
+        }
         if case .trackCompletion(let turnFailed)? = decision.followUp {
             followUps.trackCompletion(sessionId: sessionId, turnFailed: turnFailed)
         }
@@ -1438,32 +1468,41 @@ final class AppState {
             await MainActor.run { [weak self] in
                 self?.claudeUsage = snapshot
                 self?.usageFileCache = scannedCache
-                self?.refreshKiroUsageIfStale()
                 AppState.usageScanInFlight = false
             }
         }
     }
 
-    /// Refresh the local Kiro activity footer on the same lazy cadence as the
-    /// Claude activity scan. The account cache is handled by its own store.
-    func refreshKiroUsageIfStale() {
+    /// Called when the list appears or its Kiro session files change.
+    func refreshKiroUsage() {
         guard UserDefaults.standard.bool(forKey: SettingsKey.showUsageStats),
-              !kiroUsageScanInFlight else { return }
-        if let scannedAt = kiroUsage?.scannedAt,
-           Date().timeIntervalSince(scannedAt) < 120 { return }
-        let now = Date()
+              !RuntimeEnvironment.isIsolated else { return }
+        if kiroUsageScanInFlight {
+            kiroUsageRescanPending = true
+            return
+        }
+        guard let home = discovery.kiroUsageHome() else {
+            kiroUsage = nil
+            return
+        }
         let cacheCopy = kiroUsageFileCache
         kiroUsageScanInFlight = true
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 var cache = cacheCopy
-                let snapshot = KiroUsageScanner.scan(now: now, cache: &cache)
+                let snapshot = KiroUsageScanner.scan(kiroHome: home, cache: &cache)
                 return (snapshot, cache)
             }.value
             guard !Task.isCancelled, let self else { return }
-            self.kiroUsage = result.0
+            if self.kiroUsage?.last5h != result.0.last5h || self.kiroUsage?.today != result.0.today {
+                self.kiroUsage = result.0
+            }
             self.kiroUsageFileCache = result.1
             self.kiroUsageScanInFlight = false
+            if self.kiroUsageRescanPending {
+                self.kiroUsageRescanPending = false
+                self.refreshKiroUsage()
+            }
         }
     }
 
@@ -1614,47 +1653,29 @@ final class AppState {
     /// Step forward or backward across queued approval cards without
     /// resolving or dismissing the current one.
     func cycleApprovalCard(from currentSessionId: String, step: Int) {
-        var orderedSessionIds: [String] = []
-        for req in permissionQueue {
-            let sid = req.event.sessionId ?? "default"
-            if !orderedSessionIds.contains(sid) {
-                orderedSessionIds.append(sid)
-            }
-        }
-        guard orderedSessionIds.count > 1,
-              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
-        let count = orderedSessionIds.count
-        let nextIdx = ((idx + step) % count + count) % count
-        let nextSid = orderedSessionIds[nextIdx]
+        guard surface.approvalSessionId == currentSessionId,
+              let nextSid = nextCardSessionId(in: approvalCardSessionIds, from: currentSessionId, step: step)
+        else { return }
         dismissedPermissionSessionIds.remove(nextSid)
         activeSessionId = nextSid
         withAnimation(NotchAnimation.micro) {
             surface = .approvalCard(sessionId: nextSid)
+            isBrowsingApprovalQueue = true
         }
     }
 
     /// Step forward or backward across queued question cards without
     /// answering or dismissing the current one.
     func cycleQuestionCard(from currentSessionId: String, step: Int) {
-        var orderedSessionIds: [String] = []
-        for req in questionQueue {
-            let sid = req.event.sessionId ?? "default"
-            if !orderedSessionIds.contains(sid) {
-                orderedSessionIds.append(sid)
-            }
-        }
-        guard orderedSessionIds.count > 1,
-              let idx = orderedSessionIds.firstIndex(of: currentSessionId) else { return }
-        let count = orderedSessionIds.count
-        let nextIdx = ((idx + step) % count + count) % count
-        let nextSid = orderedSessionIds[nextIdx]
-        if let req = pendingQuestion(forSession: nextSid) {
-            dismissedQuestionIds.remove(req.id)
-        }
-        activeSessionId = nextSid
-        withAnimation(NotchAnimation.micro) {
-            surface = .questionCard(sessionId: nextSid)
-        }
+        guard surface.questionSessionId == currentSessionId,
+              let nextSid = nextCardSessionId(in: questionCardSessionIds, from: currentSessionId, step: step)
+        else { return }
+        openPendingQuestionCard(sessionId: nextSid)
+    }
+
+    private func nextCardSessionId(in ids: [String], from currentSessionId: String, step: Int) -> String? {
+        guard ids.count > 1, let index = ids.firstIndex(of: currentSessionId) else { return nil }
+        return ids[(index + step + ids.count) % ids.count]
     }
 
     func shouldAutoOpenPendingSurface(
@@ -3483,11 +3504,12 @@ final class AppState {
         let hasPending: Bool
         if let idx = nextVisiblePermissionIndex() {
             hasPending = true
-            // An approval card still showing the request it was opened for
-            // stays — the user may have picked it (session list, reminder)
-            // over the head. It becomes the head, so whatever mirrors the
-            // head (Buddy) agrees with the screen.
             let shownIdx = shownApprovalIndex
+            if isBrowsingApprovalQueue, let shownIdx {
+                // Browsing the island leaves Buddy on the approval it displays.
+                activeSessionId = permissionQueue[shownIdx].event.sessionId ?? "default"
+                return true
+            }
             // One assignment: removing and re-inserting in place would show
             // the queue's observers (follow-up reminders) a moment where this
             // request is gone, and its reminder would start over.
@@ -3709,6 +3731,8 @@ final class AppState {
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
             snapshot.parentSessionId = p.parentSessionId
             snapshot.lastActivity = p.lastActivity
+            snapshot.statusIsUnconfirmed = p.statusIsUnconfirmed == true
+            snapshot.hasUnreadCompletion = p.hasUnreadCompletion == true
             snapshot.transcriptPath = p.transcriptPath
             snapshot.recap = p.recap
             snapshot.reasoningEffort = p.reasoningEffort
@@ -4101,7 +4125,7 @@ final class AppState {
            session.status != .waitingApproval,
            session.status != .waitingQuestion,
            !(info.source == "kiro" && session.status == .running),
-           session.status != discoveredStatus {
+           (session.status != discoveredStatus || session.statusIsUnconfirmed) {
             session.status = discoveredStatus
             if discoveredStatus == .idle {
                 session.currentTool = nil

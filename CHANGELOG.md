@@ -1,5 +1,39 @@
 # Changelog
 
+## [v1.1.6] - 2026-12-10
+
+### English
+
+- Clicking a Rex card selects its tab and focuses the matching pane, including Codex and tmux sessions.
+- Jump back to Orca chat worktrees and to the matching Kiro, Codex, or Claude thread in T3 Code Desktop or T3 Code Custom.
+- Refresh local Kiro credits when session records change and check billing credits when the list opens. Kiro Desktop hooks without a session ID no longer create a shared ghost card.
+- Show an unconfirmed status when a session goes quiet without reporting an end. Jump between waiting and unread sessions from the panel or a configurable shortcut.
+- Inspect the hook socket, bridge, and latest local events in Settings, and repair hooks for an individual agent.
+
+### 中文
+
+- 点击 Rex 卡片会切换到对应标签页并聚焦窗格，支持 Codex 和 tmux 会话。
+- 点击卡片可回到 Orca 聊天工作树，或打开 T3 Code Desktop 和 T3 Code Custom 中对应的 Kiro、Codex、Claude 线程。
+- 随 Kiro 会话记录刷新本地 credits，展开列表时查询账期额度。Kiro 桌面端缺少会话 ID 的 Hook 不再生成幽灵卡片。
+- 会话静默且缺少结束事件时显示「待确认」，可在面板上或用自定义快捷键跳转等待处理和未读的会话。
+- 在设置中查看 Hook 套接字、桥接程序和最近本机事件，并按 Agent 修复 Hook。
+
+## [v1.1.5] - 2026-12-07
+
+### English
+
+- Click the collapsed bar to open the island. Switch between full cards and compact rows from the panel header, and open session actions from a card's context menu.
+- Browse pending approval and question cards by session. Select and copy the details of an approval without leaving the card.
+- Find Push & Webhook and Automation in their own Settings pages. Preview more appearance settings and choose a default mascot directly from the grid.
+- Show Kiro usage in the current app language, with a progress bar when account credits are available.
+
+### 中文
+
+- 点击收起栏即可展开灵动岛，列表标题栏可直接切换完整卡片和紧凑列表。右键会话卡片可打开常用操作。
+- 按会话翻看待处理的审批和提问卡片。审批详情支持选取和复制文字。
+- 设置中新增独立的「推送与 Webhook」与「自动化与过滤」页面。外观预览即时反映更多设置，角色可在网格中直接设为默认。
+- Kiro 用量随应用语言显示，有账户额度时显示用量进度条。
+
 ## [v1.1.2] - 2026-11-27
 
 ### English

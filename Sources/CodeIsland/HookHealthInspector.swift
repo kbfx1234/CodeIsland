@@ -128,7 +128,7 @@ enum HookHealthInspector {
                 guard ConfigInstaller.hookIntent(for: source, defaults: defaults) != .uninstalled else {
                     continue
                 }
-                if ConfigInstaller.repairEnabledSource(source) {
+                if ConfigInstaller.repairPrimaryHooks(source: source) {
                     if ConfigInstaller.hookIntent(for: source, defaults: defaults) == .untouched {
                         ConfigInstaller.setHookIntent(.installed, for: source, defaults: defaults)
                     }
@@ -152,7 +152,7 @@ enum HookHealthInspector {
                         ConfigInstaller.stripLegacyHooksFromDisabledCLI(cli, fm: fm)
                     }
                 } else {
-                    _ = ConfigInstaller.repairEnabledSource(source)
+                    _ = ConfigInstaller.repairPrimaryHooks(source: source)
                 }
             }
             return true

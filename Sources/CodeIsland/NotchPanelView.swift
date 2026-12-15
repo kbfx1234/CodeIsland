@@ -371,7 +371,7 @@ struct NotchPanelView: View {
                                 tool: pending.event.toolName ?? "Unknown",
                                 toolInput: pending.event.toolInput,
                                 queuePosition: appState.permissionQueuePosition(forSession: sid),
-                                queueTotal: appState.permissionQueue.count,
+                                queueTotal: appState.approvalCardSessionIds.count,
                                 session: session,
                                 sessionId: sid,
                                 appState: appState,
@@ -381,6 +381,7 @@ struct NotchPanelView: View {
                                 onDeny: { appState.denyPermission(expectedSessionId: sid) },
                                 onDismiss: { appState.dismissPermissionPrompt(expectedSessionId: sid) }
                             )
+                            .id(pending.id)
                             .transition(.blurFade.combined(with: .scale(scale: 0.96, anchor: .top)))
                         }
                     case .questionCard(let sid):
@@ -398,7 +399,7 @@ struct NotchPanelView: View {
                                 sessionId: sid,
                                 appState: appState,
                                 queuePosition: appState.questionQueuePosition(forSession: sid),
-                                queueTotal: appState.questionQueue.count,
+                                queueTotal: appState.questionCardSessionIds.count,
                                 onAnswer: { appState.answerQuestion($0, expectedSessionId: sid) },
                                 onAnswerMulti: { appState.answerQuestionMulti($0, expectedSessionId: sid) },
                                 onSkip: { appState.skipQuestion(expectedSessionId: sid) },
@@ -518,15 +519,6 @@ struct NotchPanelView: View {
                     } else {
                         shape.fill(.black)
                     }
-
-                    // Subtle depth shadow for expanded panel or floating external pill
-                    shape
-                        .fill(.clear)
-                        .shadow(
-                            color: (shouldShowExpanded || isFloating) ? .black.opacity(shouldShowExpanded ? 0.48 : 0.32) : .clear,
-                            radius: shouldShowExpanded ? 14 : (isFloating ? 8 : 0),
-                            y: shouldShowExpanded ? 6 : (isFloating ? 3 : 0)
-                        )
 
                     if let glowColor = ambientGlowColor {
                         AmbientRimGlow(shape: shape, color: glowColor, reduceMotion: reduceMotion)
@@ -1387,6 +1379,13 @@ private struct ExpandedHeaderControls: View {
                 }
                 .accessibilityIdentifier("toggleListDensity")
                 .transition(.opacity)
+            }
+            if appState.surface == .sessionList, appState.nextAttentionSessionId != nil {
+                NotchIconButton(icon: "arrow.turn.up.right",
+                                tooltip: l10n["shortcut_jumpToNextAttention"]) {
+                    appState.jumpToNextAttentionSession()
+                }
+                .accessibilityIdentifier("jumpToNextAttention")
             }
             if showsRemoveIdle {
                 // Tinted like the banner while it is up; a second click puts it away.
@@ -2781,6 +2780,7 @@ private struct QuestionBar: View {
     let onDismiss: () -> Void
 
     @FocusState private var isFocused: Bool
+    @FocusState private var optionsFocused: Bool
 
     // Click-to-jump state, mirroring ApprovalBar
     @State private var failureShakeOffset: CGFloat = 0
@@ -2801,6 +2801,11 @@ private struct QuestionBar: View {
     private var currentItem: AskUserQuestionItem? {
         guard !allQuestions.isEmpty, wizard.currentQuestionIndex < allQuestions.count else { return nil }
         return allQuestions[wizard.currentQuestionIndex]
+    }
+
+    private var hasOptions: Bool {
+        let visibleOptions = currentItem.map { $0.payload.options } ?? options
+        return visibleOptions?.isEmpty == false
     }
 
     /// Remote sessions run on another machine — there is no local terminal to
@@ -2828,11 +2833,13 @@ private struct QuestionBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .offset(x: failureShakeOffset)
+        .focusable(hasOptions)
+        .focused($optionsFocused)
         .onExitCommand { onDismiss() }
-        .onKeyPress(characters: .decimalDigits) { press in
-            guard !isFocused && !otherFocused,
+        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+            guard !isFocused, !otherFocused, press.modifiers.isEmpty,
                   let digit = Int(press.characters),
-                  digit >= 1 else { return .ignored }
+                  (1...9).contains(digit) else { return .ignored }
             let idx = digit - 1
             if let item = currentItem, !item.multiSelect,
                let opts = item.payload.options, opts.indices.contains(idx) {
@@ -2851,7 +2858,11 @@ private struct QuestionBar: View {
         .onAppear {
             let panelIsKey = (NSApp.delegate as? AppDelegate)?.panelController?.isPanelKeyWindow ?? false
             if NotchCardFocusPolicy.shouldFocusQuestionFieldOnAppear(panelIsKeyWindow: panelIsKey) {
-                isFocused = true
+                if hasOptions {
+                    optionsFocused = true
+                } else {
+                    isFocused = true
+                }
             }
         }
         .onChange(of: requestId, initial: true) { _, newId in
@@ -3073,10 +3084,7 @@ private struct QuestionBar: View {
                         .onAppear { otherFocused = true }
                     }
                 }
-                .padding(.horizontal, 14)
             }
-            // The scroller runs along the panel's edge, not over the rows.
-            .padding(.horizontal, -14)
         } else {
             // No options — text input only
             answerField($wizard.textInput, focus: $isFocused, onSubmit: submitFreeText)
@@ -3196,9 +3204,7 @@ private struct QuestionBar: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
             }
-            .padding(.horizontal, -14)
             actionRow(showsBack: false, primary: nil)
         } else {
             answerField($wizard.textInput, focus: $isFocused) {
@@ -3995,6 +4001,9 @@ private struct SessionListFooter: View {
 
     var body: some View {
         let usage = UsageFooterText.shownUsage(appState.claudeUsage, enabled: showUsageStats)
+        let kiroUsage = appState.kiroUsage.flatMap {
+            $0.last5h.isEmpty && $0.today.isEmpty ? nil : $0
+        }
         let snapshot = appState.claudeQuota.snapshot
         let error = appState.claudeQuota.lastError
         let content = SessionListFooterContent.resolve(
@@ -4014,7 +4023,8 @@ private struct SessionListFooter: View {
             codexLocalUsage: codexQuota.localUsage,
             codexError: codexQuota.error,
             kiroAccount: kiroAccount.snapshot,
-            kiroUsage: appState.kiroUsage,
+            kiroIsUsingCache: kiroAccount.isUsingCache,
+            kiroUsage: kiroUsage,
             l10n: l10n
         )
 
@@ -4034,6 +4044,16 @@ private struct SessionListFooter: View {
                     } else if providers.count == 1, providers[0].id == "claude", content.tokens, let usage {
                         HStack(spacing: 0) {
                             UsageFooterLine(usage: usage)
+                            footerExpandChevron
+                                .padding(.trailing, 12)
+                        }
+                    } else if providers.count == 1, providers[0].id == "kiro" {
+                        HStack(spacing: 0) {
+                            KiroUsageFooterLine(
+                                usage: kiroUsage,
+                                account: kiroAccount.snapshot,
+                                isUsingCache: kiroAccount.isUsingCache
+                            )
                             footerExpandChevron
                                 .padding(.trailing, 12)
                         }
@@ -4058,7 +4078,7 @@ private struct SessionListFooter: View {
                             if showClaudeQuota { appState.claudeQuota.fetchNow() }
                             if showUsageStats {
                                 appState.refreshClaudeUsageIfStale()
-                                appState.refreshKiroUsageIfStale()
+                                appState.refreshKiroUsage()
                                 if !RuntimeEnvironment.isIsolated && !RuntimeEnvironment.isRunningTests {
                                     kiroAccount.refresh()
                                     if ConfigInstaller.cliExists(source: "codex") {
@@ -4086,7 +4106,8 @@ private struct SessionListFooter: View {
                     .frame(height: 0)
                     .onAppear {
                         if showUsageStats {
-                            kiroAccount.startAutoRefresh()
+                            appState.refreshKiroUsage()
+                            kiroAccount.refreshOnExpansion()
                         }
                         if ConfigInstaller.cliExists(source: "codex") {
                             codexQuota.startAutoRefresh()
@@ -4194,9 +4215,30 @@ private struct UnifiedMultiProviderFooterRow: View {
 }
 
 private struct KiroUsageFooterLine: View {
-    let usage: KiroUsageScanner.Snapshot
+    let usage: KiroUsageScanner.Snapshot?
     let account: KiroAccountUsageSnapshot?
+    let isUsingCache: Bool
     @ObservedObject private var l10n = L10n.shared
+
+    private var local: (last5h: String, today: String)? {
+        guard let usage else { return nil }
+        return (
+            String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)),
+            String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits))
+        )
+    }
+
+    private var tooltip: String {
+        var lines: [String] = []
+        if let account {
+            let label = l10n[isUsingCache ? "kiro_billing_cache" : "kiro_billing_usage"]
+            lines.append("\(label) · \(format(account.currentUsage))/\(format(account.usageLimit)) credits")
+        }
+        if let local {
+            lines.append("\(l10n["kiro_local_usage"]) · \(local.last5h) · \(local.today)")
+        }
+        return lines.joined(separator: "\n")
+    }
 
     private var barColor: Color {
         guard let pct = account?.percentageUsed else { return QuotaStyle.normal }
@@ -4228,10 +4270,10 @@ private struct KiroUsageFooterLine: View {
                 Text(String(format: l10n["kiro_usage_account"], format(account.currentUsage), format(account.usageLimit)))
                     .lineLimit(1)
                     .truncationMode(.tail)
-            } else {
-                Text(String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)))
+            } else if let local {
+                Text(local.last5h)
                 Text("·").foregroundStyle(.white.opacity(0.28))
-                Text(String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits)))
+                Text(local.today)
             }
             Spacer(minLength: 0)
         }
@@ -4241,7 +4283,7 @@ private struct KiroUsageFooterLine: View {
         .padding(.top, 5)
         .padding(.bottom, 8)
         .contentShape(Rectangle())
-        .help(l10n["kiro_usage_tooltip"])
+        .help(tooltip)
     }
 
     private func format(_ value: Double) -> String { String(format: "%.2f", value) }
@@ -4640,8 +4682,8 @@ private struct ProjectNameLink: View {
                 withAnimation(NotchAnimation.micro) { hovering = h }
             }
             .onTapGesture {
-                if isInteractive, let cwd, let folder = HookFolder.openableURL(cwd) {
-                    NSWorkspace.shared.open(folder)
+                if isInteractive, let cwd {
+                    HookFolder.showInFinder(cwd)
                 }
             }
             .help(canOpenFolder ? "\(L10n.shared["open_path"]) \(cwd ?? "")" : "")
@@ -4651,6 +4693,11 @@ private struct ProjectNameLink: View {
 /// A folder a hook named (the session's cwd), as something safe to hand to
 /// Finder.
 enum HookFolder {
+    static func showInFinder(_ path: String) {
+        guard let folder = openableURL(path) else { return }
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+    }
+
     /// `path` when it is a folder Finder shows — nil for a file, an app or
     /// other package, or nothing at all. The path arrives in a hook payload,
     /// and opening an app bundle or a script launches it.
@@ -4937,7 +4984,7 @@ private struct SessionCard: View {
                   !(session.status == .waitingApproval && approvalQueueIndex != nil),
                   let tool = session.currentTool else { return nil }
             return .tool(tool)
-        case .done, .idle, .stopped, .error:
+        case .done, .idle, .unconfirmed, .stopped, .error:
             return nil
         }
     }
@@ -4974,9 +5021,9 @@ private struct SessionCard: View {
                     Label(L10n.shared["session_focus_terminal"], systemImage: "arrow.up.forward.app")
                 }
             }
-            if !session.isRemote, let cwd = session.cwd, let folder = HookFolder.openableURL(cwd) {
+            if !session.isRemote, let cwd = session.cwd, HookFolder.openableURL(cwd) != nil {
                 Button {
-                    NSWorkspace.shared.open(folder)
+                    HookFolder.showInFinder(cwd)
                 } label: {
                     Label(L10n.shared["session_open_folder"], systemImage: "folder")
                 }
@@ -5149,7 +5196,9 @@ private struct SessionCard: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 SessionStatusChip(status: cardStatus, fontSize: chipFontSize)
+                    .help(session.statusIsUnconfirmed ? L10n.shared["session_status_unconfirmed_help"] : "")
                     .layoutPriority(3)
+                if session.hasUnreadCompletion { unreadCompletionIndicator }
                 SessionIdentityLine(
                     session: session,
                     sessionId: sessionId,
@@ -5434,6 +5483,9 @@ private struct SessionCard: View {
                     completedAt: appState.sessionCompletedAt[sessionId]
                 )
                     .frame(width: 22)
+                    .overlay(alignment: .bottomTrailing) {
+                        if session.hasUnreadCompletion { unreadCompletionIndicator }
+                    }
                 Text(session.headline(showProjectName: showProjectName).text)
                     .font(.system(size: fontSize, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.92))
@@ -5537,12 +5589,13 @@ private struct SessionCard: View {
 
     /// The row keeps one line; the hover shows who it is and the latest reply.
     private var compactTooltip: String {
-        CompactSessionRowMetrics.tooltip(
+        let detail = CompactSessionRowMetrics.tooltip(
             name: session.headline(showProjectName: showProjectName).text,
             latest: session.lastAssistantMessage.map(stripDirectives)
                 ?? session.visibleRecap?.text
                 ?? session.lastUserPrompt
         )
+        return session.statusIsUnconfirmed ? "\(L10n.shared["session_status_unconfirmed_help"])\n\(detail)" : detail
     }
 
     // MARK: Shared
@@ -5595,6 +5648,14 @@ private struct SessionCard: View {
         .buttonStyle(.plain)
         .help(L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"])
         .accessibilityLabel(L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"])
+    }
+
+    private var unreadCompletionIndicator: some View {
+        Circle()
+            .fill(Color.cyan)
+            .frame(width: 5, height: 5)
+            .help(L10n.shared["session_completion_unread"])
+            .accessibilityLabel(L10n.shared["session_completion_unread"])
     }
 
     /// Card fill with the status rail down its leading edge.

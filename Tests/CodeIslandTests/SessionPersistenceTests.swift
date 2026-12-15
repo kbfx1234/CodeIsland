@@ -333,6 +333,8 @@ final class SessionPersistenceTests: XCTestCase {
         var short = long
         short.lastUserPrompt = "fix the build"
         short.lastAssistantMessage = "Done."
+        short.hasUnreadCompletion = true
+        long.status = .processing
         SessionPersistence.save(["long": long, "short": short], directory: dir)
 
         let restored = Dictionary(uniqueKeysWithValues: SessionPersistence.load(directory: dir).map { ($0.sessionId, $0) })
@@ -342,5 +344,8 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertEqual(restored["long"]?.lastAssistantMessage?.count, limit)
         XCTAssertEqual(restored["short"]?.lastUserPrompt, "fix the build")
         XCTAssertEqual(restored["short"]?.lastAssistantMessage, "Done.")
+        XCTAssertEqual(restored["short"]?.hasUnreadCompletion, true)
+        XCTAssertNil(restored["short"]?.statusIsUnconfirmed)
+        XCTAssertEqual(restored["long"]?.statusIsUnconfirmed, true)
     }
 }

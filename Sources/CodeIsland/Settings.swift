@@ -604,6 +604,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case deny
     case skipQuestion
     case jumpToTerminal
+    case jumpToNextAttention
 
     var id: String { rawValue }
 
@@ -614,7 +615,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .deny:           return ShortcutBinding(keyCode: 2,  modifiers: [.command, .shift]) // ⌘⇧D
         case .approveAlways:  return nil
         case .skipQuestion:   return nil
-        case .jumpToTerminal: return nil
+        case .jumpToTerminal, .jumpToNextAttention: return nil
         }
     }
 

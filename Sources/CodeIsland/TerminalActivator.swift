@@ -114,12 +114,13 @@ struct TerminalActivator {
     static func activate(
         session: SessionSnapshot,
         sessionId: String? = nil,
-        allowHerdr: Bool = true
+        allowHerdr: Bool = true,
+        notifyJump: Bool = true
     ) {
         guard !session.isRemote else { return }
         // Every caller is a user action (click, shortcut, Buddy button): the
         // user is now dealing with this session, so its follow-ups stop.
-        if let sessionId {
+        if notifyJump, let sessionId {
             NotificationCenter.default.post(
                 name: .codeIslandDidJumpToSession, object: nil, userInfo: ["sessionId": sessionId]
             )
@@ -143,6 +144,10 @@ struct TerminalActivator {
         // which would otherwise aim at that unrelated pane (#321).
         if let harness = session.hostHarness {
             HostHarnessSupport.activate(harness: harness, session: session, sessionId: sessionId)
+            return
+        }
+        if let target = orcaTarget(for: session) {
+            activateOrca(target)
             return
         }
         if allowHerdr && activateHerdrIfAvailable(session: session, sessionId: sessionId) {
@@ -255,32 +260,8 @@ struct TerminalActivator {
             return
         }
 
-        // Rex owns multiple terminal blocks inside one session. The session id
-        // alone only selects the tab group; focus the recorded block so two
-        // conversations in the same Rex session remain distinguishable.
-        if let rexBlock = session.rexBlockId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rexBlock.isEmpty {
-            activateRex(session: session, blockId: rexBlock)
-            return
-        }
-        if session.termBundleId?.lowercased() == "com.superlogical.rex" || lower == "rex" {
-            activateByBundleId("com.superlogical.rex")
-            return
-        }
-
-        // --- Orca (Electron ADE: one git worktree + terminal per task) ---
-        // Must come before the generic branches: Orca sets TERM_PROGRAM="Orca" on
-        // most launch paths but DELETES it for Claude Agent Teams sessions, and its
-        // PTY env carries no __CFBundleIdentifier — so those sessions used to fall
-        // through to `bringToFront("Terminal")` and pop a blank Terminal.app window.
-        // Its own ORCA_* vars survive every path, and ORCA_TERMINAL_HANDLE is what
-        // `orca terminal switch` takes, which is the only way to reach one specific
-        // worktree tab when several worktrees of the same repo are open (#302).
-        if session.orcaTerminalHandle != nil
-            || session.orcaWorktreeId != nil
-            || session.termBundleId == orcaBundleId
-            || lower == "orca" {
-            activateOrca(terminalHandle: session.orcaTerminalHandle)
+        if RexRouting.matches(session) || lower == "rex" {
+            activateRex(session: session)
             return
         }
 
@@ -1052,28 +1033,51 @@ struct TerminalActivator {
         }
     }
 
-    // MARK: - Orca (CLI: orca terminal switch)
+    // MARK: - Orca
 
     static let orcaBundleId = "com.stablyai.orca"
 
-    /// Raise Orca and, when we know which terminal the session runs in, switch the
-    /// UI to that tab. Window-title matching cannot do this job: two worktrees of
-    /// one repo share the repo name, which is exactly the case that was broken.
-    private static func activateOrca(terminalHandle: String?) {
+    enum OrcaTarget: Equatable {
+        case terminal(String)
+        case worktree(String)
+        case app
+    }
+
+    static func orcaTarget(for session: SessionSnapshot) -> OrcaTarget? {
+        if let handle = session.orcaTerminalHandle, !handle.isEmpty {
+            return .terminal(handle)
+        }
+        if let worktreeId = session.orcaWorktreeId, !worktreeId.isEmpty {
+            return .worktree("id:\(worktreeId)")
+        }
+        // Orca chat processes can have only the bundle ID, with no TERM_PROGRAM or PTY.
+        guard session.termBundleId?.lowercased() == orcaBundleId
+            || session.termApp?.lowercased() == "orca" else { return nil }
+        if let cwd = session.cwd, cwd.hasPrefix("/") {
+            return .worktree("path:\(cwd)")
+        }
+        return .app
+    }
+
+    private static func activateOrca(_ target: OrcaTarget) {
         if NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == orcaBundleId }) {
             activateByBundleId(orcaBundleId)
         } else {
             bringToFront("Orca")
         }
 
-        // The CLI ships inside the app bundle as well as on PATH, so check both.
-        guard let handle = terminalHandle, !handle.isEmpty,
-              let bin = findBinary("orca", extraPaths: [
-                  "/Applications/Orca.app/Contents/Resources/bin/orca",
-                  NSHomeDirectory() + "/Applications/Orca.app/Contents/Resources/bin/orca",
-              ]) else { return }
+        let args: [String]
+        switch target {
+        case .terminal(let handle): args = ["terminal", "switch", "--terminal", handle, "--json"]
+        case .worktree(let selector): args = ["worktree", "activate", "--worktree", selector, "--json"]
+        case .app: return
+        }
+        guard let bin = findBinary("orca", extraPaths: [
+            "/Applications/Orca.app/Contents/Resources/bin/orca",
+            NSHomeDirectory() + "/Applications/Orca.app/Contents/Resources/bin/orca",
+        ]) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = runProcess(bin, args: ["terminal", "switch", "--terminal", handle, "--json"])
+            _ = runProcess(bin, args: args)
         }
     }
 
@@ -1583,20 +1587,25 @@ struct TerminalActivator {
 
     // MARK: - Rex (CLI: focus the exact block inside a session)
 
-    /// Rex sessions are workspaces containing several windows and blocks. Its
-    /// CLI's `block focus` command raises the Rex app and focuses the exact
-    /// block, while `-s` prevents an ID from another session being accepted.
-    private static func activateRex(session: SessionSnapshot, blockId: String) {
-        activateByBundleId("com.superlogical.rex")
+    private static func activateRex(session: SessionSnapshot) {
+        let bundleID = RexRouting.bundleID
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            activateByBundleId(bundleID)
+            focusRexSession(session, appPID: app.processIdentifier)
+        } else if let url = appURL(forBundleId: bundleID) {
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { app, _ in
+                focusRexSession(session, appPID: app?.processIdentifier)
+            }
+        }
+    }
+
+    private static func focusRexSession(_ session: SessionSnapshot, appPID: pid_t?) {
         guard let rex = rexBinaryPath() else { return }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            var args = ["block", "focus", blockId]
-            if let sessionId = session.rexSessionId?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !sessionId.isEmpty {
-                args += ["--session", sessionId]
+            RexRouting.jump(session, tmuxPath: findBinary("tmux"), appPID: appPID) { args in
+                RexRouting.run(rex, args)
             }
-            _ = runProcess(rex, args: args)
         }
     }
 

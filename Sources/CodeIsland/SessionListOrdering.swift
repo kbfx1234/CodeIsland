@@ -40,6 +40,7 @@ enum SessionCardStatus: Equatable, CaseIterable {
     case done
     /// Idle and nothing has happened yet.
     case idle
+    case unconfirmed
     /// The user interrupted the last turn.
     case stopped
     /// The last turn ended on an error (rate limit, overload, a failed stream).
@@ -54,7 +55,9 @@ enum SessionCardStatus: Equatable, CaseIterable {
         case .processing:
             self = .thinking
         case .idle:
-            if session.lastTurnFailed {
+            if session.statusIsUnconfirmed {
+                self = .unconfirmed
+            } else if session.lastTurnFailed {
                 self = .error
             } else if session.interrupted {
                 self = .stopped
@@ -75,6 +78,7 @@ enum SessionCardStatus: Equatable, CaseIterable {
         case .thinking: return "session_status_thinking"
         case .done: return "session_status_done"
         case .idle: return "session_status_idle"
+        case .unconfirmed: return "session_status_unconfirmed"
         case .stopped: return "session_status_stopped"
         case .error: return "session_status_error"
         }
@@ -90,6 +94,7 @@ enum SessionCardStatus: Equatable, CaseIterable {
         case .working, .thinking: return Color(red: 0.3, green: 0.85, blue: 0.4)
         case .done: return .white.opacity(0.62)
         case .idle: return .white.opacity(0.55)
+        case .unconfirmed: return Color(red: 0.87, green: 0.77, blue: 0.49)
         case .stopped: return Color(red: 1.0, green: 0.55, blue: 0.4)
         case .error: return Color(red: 1.0, green: 0.38, blue: 0.42)
         }
@@ -110,7 +115,7 @@ enum SessionCardStatus: Equatable, CaseIterable {
         switch self {
         case .needsYou: return 0
         case .working, .thinking: return 1
-        case .done, .idle, .stopped, .error: return 2
+        case .done, .idle, .unconfirmed, .stopped, .error: return 2
         }
     }
 }

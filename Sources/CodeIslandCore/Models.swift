@@ -227,28 +227,30 @@ public enum CLIProcessResolver {
     }
 
     /// Stable per-session PID for fallback session_id generation. Walks the
-    /// ancestry from root downward and picks the *highest* binary matching
+    /// ancestry from root downward and picks the *highest* CLI matching
     /// the source, so sub-agent processes spawned by the same parent CLI
     /// (e.g. Cursor IDE running multiple parallel agent subprocesses, #148)
     /// collapse onto a single session card instead of fanning out into one
     /// card per sub-agent ppid.
     ///
     /// Falls back to `immediateParentPID` when no source-matching binary is
-    /// in the ancestry — preserves prior behavior for everything else.
+    /// in the ancestry. A shared GUI host cannot identify an individual session.
     public static func resolvedSessionPID(
         immediateParentPID: Int32,
         source: String?,
         ancestry: [(pid: Int32, executablePath: String?)]
-    ) -> Int32 {
+    ) -> Int32? {
         guard immediateParentPID > 0 else { return immediateParentPID }
 
-        if let rootMatch = ancestry.last(where: {
+        let matches = ancestry.filter {
             sourceMatchesExecutablePath($0.executablePath ?? "", source: source)
-        }) {
-            return rootMatch.pid
         }
-
-        return immediateParentPID
+        guard !matches.isEmpty else { return immediateParentPID }
+        return matches.last { ancestor in
+            guard let path = ancestor.executablePath?.lowercased(),
+                  let app = HostHarnessResolver.outermostAppBundlePath(forExecutable: path) else { return true }
+            return !path.hasPrefix(app + "/contents/macos/") && !path.hasPrefix(app + "/contents/frameworks/")
+        }?.pid
     }
 
     /// `_term_bundle` for a Codex hook that reached the bridge without one.

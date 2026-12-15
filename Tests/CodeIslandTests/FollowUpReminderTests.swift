@@ -464,8 +464,10 @@ final class FollowUpReminderTests: XCTestCase {
 
     func testNewActivityCancelsTheCompletionReminder() async throws {
         appState.handleEvent(try event(["hook_event_name": "Stop", "session_id": "busy"]))
+        XCTAssertEqual(appState.nextAttentionSessionId, "busy")
         XCTAssertNotNil(followUps.armedWakeDate, "tracked before the cancel")
         appState.handleEvent(try event(["hook_event_name": "UserPromptSubmit", "session_id": "busy", "prompt": "next"]))
+        XCTAssertNil(appState.nextAttentionSessionId)
         await advance(60)
         XCTAssertEqual(fired, [])
     }
@@ -484,6 +486,7 @@ final class FollowUpReminderTests: XCTestCase {
         XCTAssertNotNil(followUps.armedWakeDate, "tracked before the cancel")
         appState.surface = .completionCard(sessionId: "hovered")
         appState.completionHasBeenEntered = true
+        XCTAssertNil(appState.nextAttentionSessionId)
         appState.surface = .collapsed
         await advance(60)
         XCTAssertEqual(fired, [])
@@ -493,11 +496,13 @@ final class FollowUpReminderTests: XCTestCase {
         UserDefaults.standard.set("off", forKey: SettingsKey.completionNotificationStyle)
         appState.handleEvent(try event(["hook_event_name": "Stop", "session_id": "muted-style"]))
         XCTAssertTrue(followUps.scheduler.isEmpty)
+        XCTAssertEqual(appState.nextAttentionSessionId, "muted-style")
     }
 
     func testInterruptedTurnIsNotChased() throws {
         appState.handleEvent(try event(["hook_event_name": "Stop", "session_id": "esc", "stop_reason": "user"]))
         XCTAssertTrue(followUps.scheduler.isEmpty)
+        XCTAssertNil(appState.nextAttentionSessionId)
     }
 
     /// The user stopped an AiWork stream: its card still pops, but like an

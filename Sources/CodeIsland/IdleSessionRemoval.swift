@@ -44,6 +44,7 @@ enum IdleSessionRemovalPolicy {
             let removable = group.allSatisfy { id in
                 guard let session = sessions[id] else { return false }
                 return session.status == .idle
+                    && !session.statusIsUnconfirmed
                     && !blockedSessionIDs.contains(id)
                     && !session.subagents.values.contains(where: { $0.status != .idle })
             }

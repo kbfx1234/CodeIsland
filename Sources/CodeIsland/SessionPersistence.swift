@@ -64,6 +64,8 @@ struct PersistedSession: Codable {
     var rexSessionId: String? = nil
     var rexBlockId: String? = nil
     var rexTerm: String? = nil
+    var statusIsUnconfirmed: Bool? = nil
+    var hasUnreadCompletion: Bool? = nil
 }
 
 enum SessionPersistence {
@@ -165,7 +167,9 @@ enum SessionPersistence {
                 parentSessionId: s.parentSessionId,
                 rexSessionId: s.rexSessionId,
                 rexBlockId: s.rexBlockId,
-                rexTerm: s.rexTerm
+                rexTerm: s.rexTerm,
+                statusIsUnconfirmed: (s.statusIsUnconfirmed || s.status != .idle) ? true : nil,
+                hasUnreadCompletion: s.hasUnreadCompletion ? true : nil
             )
         }
         do {

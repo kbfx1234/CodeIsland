@@ -541,6 +541,39 @@ final class AppStateAnswerRoutingTests: XCTestCase {
         XCTAssertEqual(headBehavior, "allow")
     }
 
+    func testCyclingApprovalsKeepsHardwareOnTheRequestItDisplays() async throws {
+        let appState = AppState()
+        let first = try makePermissionRequestEvent(sessionId: "s-first", command: "echo 1")
+        let another = try makePermissionRequestEvent(sessionId: "s-first", command: "echo again")
+        let second = try makePermissionRequestEvent(sessionId: "s-second", command: "echo 2")
+        let third = try makePermissionRequestEvent(sessionId: "s-third", command: "echo 3")
+
+        let firstResponse = await startHookRequest { appState.handlePermissionRequest(first, continuation: $0) }
+        _ = await startHookRequest { appState.handlePermissionRequest(another, continuation: $0) }
+        _ = await startHookRequest { appState.handlePermissionRequest(second, continuation: $0) }
+        _ = await startHookRequest { appState.handlePermissionRequest(third, continuation: $0) }
+
+        XCTAssertEqual(appState.approvalCardSessionIds, ["s-first", "s-second", "s-third"])
+        for (from, to, step) in [
+            ("s-first", "s-second", 1), ("s-second", "s-third", 1),
+            ("s-third", "s-first", 1), ("s-first", "s-third", -1)
+        ] {
+            appState.cycleApprovalCard(from: from, step: step)
+            XCTAssertEqual(appState.surface, .approvalCard(sessionId: to))
+            XCTAssertTrue(appState.showNextPending())
+            XCTAssertEqual(appState.surface, .approvalCard(sessionId: to))
+        }
+
+        XCTAssertEqual(appState.permissionQueuePosition(forSession: "s-third"), 3)
+        XCTAssertEqual(appState.esp32DisplayIdentity(), "session:s-first")
+        appState.handleBuddyControlCommand(.approveCurrentPermission)
+
+        guard assertQueue(appState.permissionQueue.map { $0.event.sessionId },
+                          ["s-first", "s-second", "s-third"], "Buddy resolves the displayed head") else { return }
+        let behavior = try extractPermissionBehavior(from: await awaitValue(of: firstResponse))
+        XCTAssertEqual(behavior, "allow")
+    }
+
     func testCompanionAnswerTargetsTheSessionThePhoneWasShowing() async throws {
         let appState = AppState()
         let first = try makeNotificationQuestionEvent(sessionId: "s-first", text: "First?")

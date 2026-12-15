@@ -18,13 +18,15 @@ final class AppStateIdleSessionRemovalTests: XCTestCase {
             "running": session(.running),
             "thinking": session(.processing),
             "approval": session(.waitingApproval),
+            "unconfirmed": session(.idle),
         ]
+        app.sessions["unconfirmed"]?.statusIsUnconfirmed = true
         app.surface = .completionCard(sessionId: "idle")
 
         app.removeIdleSessions()
 
         XCTAssertNil(app.sessions["idle"])
-        XCTAssertEqual(Set(app.sessions.keys), ["running", "thinking", "approval"])
+        XCTAssertEqual(Set(app.sessions.keys), ["running", "thinking", "approval", "unconfirmed"])
         XCTAssertNotEqual(app.surface, .completionCard(sessionId: "idle"))
         XCTAssertNotNil(app.manuallyRemovedSessions["idle"])
     }
@@ -48,6 +50,19 @@ final class AppStateIdleSessionRemovalTests: XCTestCase {
         app.removeIdleSessions()
 
         XCTAssertEqual(Set(app.sessions.keys), ["parent", "child"])
+    }
+
+    func testSingleCardRemovalKeepsLinkedCardsTogether() {
+        let app = AppState()
+        app.sessions = ["parent": session(.idle), "child": session(.idle, parent: "parent"), "solo": session(.idle)]
+
+        XCTAssertFalse(app.canRemoveSingleCard("child"))
+        app.removeSingleIdleSession("child")
+        XCTAssertTrue(app.canRemoveSingleCard("solo"))
+        app.removeSingleIdleSession("solo")
+
+        XCTAssertEqual(Set(app.sessions.keys), ["parent", "child"])
+        XCTAssertNotNil(app.manuallyRemovedSessions["solo"])
     }
 
     func testPendingRequestOnChildRetainsWholeGroup() async throws {

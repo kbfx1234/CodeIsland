@@ -352,7 +352,8 @@ final class AppStateCodexSubsessionTests: XCTestCase {
         XCTAssertNil(appState.sessions["codexapp:parent-thread"]?.subagents["parent-thread"])
     }
 
-    func testCodexDesktopDoesNotRetainSharedHelperPidButOtherSessionsDo() {
+    func testCodexDesktopDoesNotRetainSharedHelperPidButOtherSessionsDo() throws {
+        let cliPid = try startCodexPIDFixture()
         let appState = AppState()
         let now = Date()
         let currentPid = getpid()
@@ -375,7 +376,7 @@ final class AppStateCodexSubsessionTests: XCTestCase {
                 cwd: "/same/repo",
                 tty: nil,
                 model: nil,
-                pid: currentPid,
+                pid: cliPid,
                 modifiedAt: now,
                 recentMessages: [],
                 source: "codex"
@@ -394,7 +395,7 @@ final class AppStateCodexSubsessionTests: XCTestCase {
         ])
 
         XCTAssertNil(appState.sessions["codexapp:desktop"]?.cliPid)
-        XCTAssertEqual(appState.sessions["codex-cli"]?.cliPid, currentPid)
+        XCTAssertEqual(appState.sessions["codex-cli"]?.cliPid, cliPid)
         XCTAssertEqual(appState.sessions["other-native"]?.cliPid, currentPid)
     }
 

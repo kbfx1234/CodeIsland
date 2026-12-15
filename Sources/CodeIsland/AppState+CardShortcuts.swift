@@ -63,9 +63,50 @@ extension AppState {
             openPendingQuestionCard(sessionId: sid)
             return .opened(.questionCard(sessionId: sid))
 
-        case .togglePanel, .jumpToTerminal:
+        case .togglePanel, .jumpToTerminal, .jumpToNextAttention:
             return .ignored
         }
+    }
+
+    var nextAttentionSessionId: String? {
+        let approvals = visiblePermissionSessionIds.union(displayOnlyWaitingSessionIds(kind: .approval))
+        let questions = Set(pendingQuestionRequestIds.keys).union(displayOnlyWaitingSessionIds(kind: .question))
+        let orderedIds = sessionListOrder().filter { sessions[$0]?.canJumpFromNotch == true }
+        let waiting = orderedIds.filter { approvals.contains($0) || questions.contains($0) }
+        let unread = orderedIds.filter {
+            !approvals.contains($0) && !questions.contains($0) && sessions[$0]?.hasUnreadCompletion == true
+        }
+        let targets = waiting + unread
+        guard let first = targets.first else { return nil }
+        guard let lastAttentionJumpSessionId,
+              let index = targets.firstIndex(of: lastAttentionJumpSessionId),
+              index + 1 < targets.count else { return first }
+        return targets[index + 1]
+    }
+
+    @discardableResult
+    func jumpToNextAttentionSession(
+        activate: (SessionSnapshot, String) -> Void = {
+            TerminalActivator.activate(session: $0, sessionId: $1, notifyJump: false)
+        },
+        checkSucceeded: @escaping (SessionSnapshot) async -> Bool = sessionJumpSucceeded,
+        delays: [UInt64] = sessionJumpValidationDelays
+    ) -> Task<Void, Never>? {
+        guard let id = nextAttentionSessionId, let session = sessions[id] else { return nil }
+        lastAttentionJumpSessionId = id
+        attentionJumpTask?.cancel()
+        activate(session, id)
+        let task = Task { [weak self] in
+            let outcome = await evaluateJumpValidation(
+                delays: delays,
+                checkSucceeded: { await checkSucceeded(session) }
+            )
+            guard outcome == .success, !Task.isCancelled,
+                  let self, self.sessions[id]?.lastActivity == session.lastActivity else { return }
+            self.followUps.userJumped(to: id)
+        }
+        attentionJumpTask = task
+        return task
     }
 
     enum PanelToggleOutcome: Equatable {

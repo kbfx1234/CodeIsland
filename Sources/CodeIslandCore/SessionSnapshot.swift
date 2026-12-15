@@ -92,7 +92,15 @@ public struct SessionSnapshot: Sendable {
         "google-antigravity",
     ]
 
-    public var status: AgentStatus = .idle
+    public var status: AgentStatus = .idle {
+        didSet {
+            statusIsUnconfirmed = false
+            if status != .idle { hasUnreadCompletion = false }
+        }
+    }
+    /// No end event was available when the island stopped showing live activity.
+    public var statusIsUnconfirmed = false
+    public var hasUnreadCompletion = false
     public var currentTool: String? {
         didSet { if currentTool != oldValue { currentToolUseId = nil } }
     }
@@ -1003,6 +1011,7 @@ public struct SessionSnapshot: Sendable {
             if lower == "com.mitchellh.ghostty" { return "Ghostty" }
             if lower.contains("iterm2") { return "iTerm2" }
             if lower.contains("kitty") { return "Kitty" }
+            if lower == "com.stablyai.orca" { return "Orca" }
             if lower == "com.superlogical.rex" || lower.contains("superlogical.rex") { return "Rex" }
             if lower.contains("alacritty") { return "Alacritty" }
             if lower.contains("wezterm") { return "WezTerm" }
