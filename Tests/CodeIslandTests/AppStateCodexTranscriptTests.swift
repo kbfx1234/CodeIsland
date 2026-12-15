@@ -180,6 +180,76 @@ final class AppStateCodexTranscriptTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { $0.status == .processing })
     }
 
+    func testDesktopSettingsWritesDoNotRediscoverAnOldCompletedTurn() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let now = Date()
+        let old = now.addingTimeInterval(-7_200)
+        let sessionsBase = tempDir.appendingPathComponent("sessions")
+        let oldId = "11111111-1111-4111-8111-111111111111"
+        let recentId = "22222222-2222-4222-8222-222222222222"
+        let oldFile = try makeCodexRollout(sessionsBase: sessionsBase, sessionId: oldId, cwd: "/project", now: now)
+        let recentFile = try makeCodexRollout(sessionsBase: sessionsBase, sessionId: recentId, cwd: "/project", now: now)
+        let format = ISO8601DateFormatter()
+        for (file, finishedAt) in [(oldFile, old), (recentFile, now.addingTimeInterval(-10))] {
+            var data = try Data(contentsOf: file)
+            data.append(Data("""
+                {"timestamp":"\(format.string(from: finishedAt))","type":"event_msg","payload":{"type":"task_complete"}}
+                {"timestamp":"\(format.string(from: now))","type":"event_msg","payload":{"type":"thread_settings_applied"}}
+
+                """.utf8))
+            try data.write(to: file)
+        }
+
+        let statePath = tempDir.appendingPathComponent("state_5.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(statePath, &db), SQLITE_OK)
+        defer { sqlite3_close_v2(db) }
+        let updatedAt = Int64(now.timeIntervalSince1970)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, updated_at INTEGER, archived INTEGER, source TEXT);
+            INSERT INTO threads VALUES ('\(oldId)', '\(oldFile.path)', '/project', \(updatedAt), 0, 'vscode');
+            INSERT INTO threads VALUES ('\(recentId)', '\(recentFile.path)', '/project', \(updatedAt), 0, 'vscode');
+            """, nil, nil, nil), SQLITE_OK)
+
+        let dbRecords = CodexDiscovery.recentCodexDesktopThreadRecords(statePath: statePath, now: now)
+        XCTAssertEqual(dbRecords.map(\.sessionId), [recentId])
+        let sessions = CodexDiscovery.discoverCodexSessions(
+            processes: [.init(pid: 123, cwd: "/", startTime: now.addingTimeInterval(-60), isDesktop: true)],
+            sessionsBase: sessionsBase.path, statePath: statePath, now: now
+        )
+        XCTAssertEqual(sessions.map(\.providerSessionId), [recentId])
+        XCTAssertEqual(sessions.first?.status, .idle)
+        XCTAssertEqual(
+            try XCTUnwrap(sessions.first?.modifiedAt).timeIntervalSince(now),
+            -10, accuracy: 1
+        )
+        let settings = Data(#"{"type":"event_msg","payload":{"type":"thread_settings_applied"}}"#.utf8) + Data([10])
+        XCTAssertFalse(JSONLTailer.scanLines(settings).delta.hasActivity)
+
+        defer { SessionPersistence.clear() }
+        var saved = SessionSnapshot()
+        saved.source = "codex"
+        saved.termBundleId = AppState.codexAppBundleId
+        saved.lastUserPrompt = "A saved prompt"
+        saved.transcriptPath = oldFile.path
+        var recent = saved
+        recent.transcriptPath = recentFile.path
+        var archived = saved
+        archived.transcriptPath = tempDir.appendingPathComponent("archived.jsonl").path
+        let prefix = AppState.codexAppSessionPrefix
+        SessionPersistence.save([prefix + oldId: saved, prefix + recentId: recent, prefix + "archived": archived])
+        let appState = AppState()
+        appState.restoreSessions()
+        XCTAssertEqual(Set(appState.sessions.keys), [prefix + recentId])
+        XCTAssertEqual(
+            try XCTUnwrap(appState.sessions[prefix + recentId]?.lastActivity).timeIntervalSince(now),
+            -10, accuracy: 1
+        )
+    }
+
     func testCodexDesktopStateScanFindsThreadCreatedAfterInitialEmptyScan() throws {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory

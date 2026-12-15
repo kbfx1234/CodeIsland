@@ -5497,7 +5497,7 @@ private struct SessionCard: View {
                     .foregroundStyle(status.color)
                     .lineLimit(1)
                     .frame(width: compactStatusWidth, alignment: .leading)
-                compactActivity
+                HStack(spacing: 0) { compactActivity }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !isCompletion && hasInspectableHistory {
                     historyDrawerToggleButton

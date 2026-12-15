@@ -610,9 +610,10 @@ public final class JSONLTailer: @unchecked Sendable {
                 delta.modelObservation = observation
             }
         case "event_msg":
-            delta.hasActivity = true
             guard let payload = json["payload"] as? [String: Any],
-                  let eventType = payload["type"] as? String else { return }
+                  let eventType = payload["type"] as? String,
+                  eventType != "thread_settings_applied" else { return }
+            delta.hasActivity = true
             if let text = codexPublicAssistantText(from: json) {
                 delta.lastAssistantMessage = text
             }
