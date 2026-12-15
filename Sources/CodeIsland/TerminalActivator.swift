@@ -1084,9 +1084,8 @@ struct TerminalActivator {
     /// Re-resolve the target before touching tmux. Hooks from a shared Codex
     /// daemon can all carry the pane where that daemon originally started.
     /// The target is `CodexTmuxRouting.resolution(for:tmuxPath:)`, the same
-    /// answer TerminalVisibilityDetector checks the jump against. When nothing
-    /// can be checked (no tmux binary, no server answer, the process is gone)
-    /// the hook's pane is used exactly as for every other source.
+    /// answer TerminalVisibilityDetector checks the jump against. An
+    /// unverifiable daemon pane only brings the terminal app forward.
     private static func activateCodexTmux(session: SessionSnapshot, sessionId: String?, termApp: String) {
         DispatchQueue.global(qos: .userInitiated).async {
             var target = session
@@ -1113,6 +1112,11 @@ struct TerminalActivator {
                 case .unverified:
                     if let pane = session.tmuxPane { selectTmuxPane(bin, pane: pane, env: env) }
                 }
+            } else if session.hooksFromAppServerDaemon {
+                DispatchQueue.main.async {
+                    raiseTerminalApp(termApp, termBundleId: session.termBundleId)
+                }
+                return
             }
             DispatchQueue.main.async {
                 activateTerminal(session: target, sessionId: sessionId, tmuxAlreadySelected: true)

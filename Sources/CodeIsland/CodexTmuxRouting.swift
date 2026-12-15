@@ -55,8 +55,8 @@ enum CodexTmuxRouting {
     /// `.unverified`, keeping its hook's pane, without running anything.
     /// Blocking (runs tmux): call off the main thread.
     static func resolution(for session: SessionSnapshot, tmuxPath: String?) -> Resolution {
-        guard session.source == "codex", let pane = session.tmuxPane, !pane.isEmpty,
-              let tmuxPath else { return .unverified }
+        guard session.source == "codex", let pane = session.tmuxPane, !pane.isEmpty else { return .unverified }
+        guard let tmuxPath else { return session.hooksFromAppServerDaemon ? .ambiguous : .unverified }
         return probe(session: session, tmuxPath: tmuxPath)
     }
 
@@ -65,7 +65,9 @@ enum CodexTmuxRouting {
         let env = session.tmuxEnv.map { ["TMUX": $0] }
         guard let data = ProcessRunner.run(path: tmuxPath, args: ["list-panes", "-a", "-F", paneFormat],
                                            env: env, timeout: 2),
-              let output = String(data: data, encoding: .utf8) else { return .unverified }
+              let output = String(data: data, encoding: .utf8) else {
+            return session.hooksFromAppServerDaemon ? .ambiguous : .unverified
+        }
         return resolve(session: session, panes: parsePanes(output), parentOf: { pid in
             processInfo(pid).map { pid_t($0.pbi_ppid) }
         }, startTime: { pid in
@@ -106,18 +108,14 @@ enum CodexTmuxRouting {
         parentOf: (pid_t) -> pid_t?,
         startTime: (pid_t) -> Date?
     ) -> Resolution {
-        guard !panes.isEmpty else { return .unverified }
-        // A card the app-server daemon's hooks feed tracks no process of its
-        // own, and the hook's pane is the one the daemon inherited from the
-        // terminal that started it: only the title can place the session.
-        if session.cliPid == nil, session.hooksFromAppServerDaemon {
-            return titledPane(for: session, in: panes)
-        }
-        // A gone or reused PID says nothing about where the session was.
+        guard !panes.isEmpty else { return session.hooksFromAppServerDaemon ? .ambiguous : .unverified }
+        // A gone or reused PID says nothing about where the session was. For
+        // daemon-fed cards the hook's inherited pane cannot place the session.
         guard let pid = session.cliPid, pid > 1,
-              let actualStart = startTime(pid) else { return .unverified }
-        if let expectedStart = session.cliStartTime,
-           abs(actualStart.timeIntervalSince(expectedStart)) >= 1 { return .unverified }
+              let actualStart = startTime(pid),
+              session.cliStartTime.map({ abs(actualStart.timeIntervalSince($0)) < 1 }) ?? true else {
+            return session.hooksFromAppServerDaemon ? titledPane(for: session, in: panes) : .unverified
+        }
 
         var current = pid
         var visited = Set<pid_t>()

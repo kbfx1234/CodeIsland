@@ -147,6 +147,11 @@ final class CodexAppServerDaemonTests: XCTestCase {
         found.cliStartTime = started
         XCTAssertEqual(CodexTmuxRouting.resolve(session: found, panes: [starter, own],
             parentOf: { [1400: 140][$0] }, startTime: { _ in started }).pane?.id, "%14")
+        XCTAssertEqual(CodexTmuxRouting.resolve(session: found, panes: [starter, own],
+            parentOf: noParent, startTime: { _ in started.addingTimeInterval(5) }), .ambiguous)
+        XCTAssertEqual(CodexTmuxRouting.resolve(session: session, panes: [],
+            parentOf: noParent, startTime: noProcess), .ambiguous)
+        XCTAssertEqual(CodexTmuxRouting.resolution(for: session, tmuxPath: nil), .ambiguous)
         // A card whose hooks name its own process keeps the hook's pane when
         // there is nothing to check it against, as before.
         var ownProcess = untitled
