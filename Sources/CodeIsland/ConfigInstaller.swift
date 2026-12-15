@@ -2017,9 +2017,8 @@ struct ConfigInstaller {
         let baseCommand = "\(quotedBridge) --source \(bridgeSource)"
 
         for (event, timeout, _) in cli.events {
-            var eventEntries = hooks[event] as? [[String: Any]] ?? []
             // Remove old hooks before adding fresh ones (ensures reinstall works)
-            eventEntries.removeAll { containsOurHook($0) }
+            var eventEntries = removingManagedHooks(from: hooks[event] as? [[String: Any]] ?? [])
 
             let entry: [String: Any]
             switch cli.format {
@@ -2887,19 +2886,9 @@ struct ConfigInstaller {
               var hooksRoot = root["hooks"] as? [String: Any]
         else { return contents }
 
-        var events = hooksRoot["events"] as? [String: Any] ?? [:]
-        var didRemove = false
-        for (event, value) in events {
-            guard let entries = value as? [[String: Any]] else { continue }
-            let cleaned = entries.filter { !containsOurHook($0) }
-            if cleaned.count != entries.count { didRemove = true }
-            if cleaned.isEmpty {
-                events.removeValue(forKey: event)
-            } else {
-                events[event] = cleaned
-            }
-        }
-        guard didRemove else { return contents }
+        let original = hooksRoot["events"] as? [String: Any] ?? [:]
+        let events = removeManagedHookEntries(from: original)
+        guard !NSDictionary(dictionary: events).isEqual(to: original) else { return contents }
         hooksRoot["events"] = events
 
         // Nothing of ours — or the user's — left under `hooks`: drop the whole
@@ -3440,16 +3429,30 @@ struct ConfigInstaller {
 
     static func removeManagedHookEntries(from hooks: [String: Any]) -> [String: Any] {
         var cleaned = hooks
-        for (event, value) in cleaned {
-            guard var entries = value as? [[String: Any]] else { continue }
-            entries.removeAll { containsOurHook($0) }
-            if entries.isEmpty {
+        for (event, value) in hooks {
+            guard let entries = value as? [[String: Any]], !entries.isEmpty else { continue }
+            let remaining = removingManagedHooks(from: entries)
+            if remaining.isEmpty {
                 cleaned.removeValue(forKey: event)
             } else {
-                cleaned[event] = entries
+                cleaned[event] = remaining
             }
         }
         return cleaned
+    }
+
+    private static func removingManagedHooks(from entries: [[String: Any]]) -> [[String: Any]] {
+        entries.compactMap { entry in
+            guard let hooks = entry["hooks"] as? [[String: Any]] else {
+                return containsOurHook(entry) ? nil : entry
+            }
+            let remaining = hooks.filter { !HookId.isOurs($0["command"] as? String ?? "") }
+            guard remaining.count != hooks.count else { return entry }
+            guard !remaining.isEmpty else { return nil }
+            var kept = entry
+            kept["hooks"] = remaining
+            return kept
+        }
     }
 
     static func isHooksInstalled(for cli: CLIConfig, fm: FileManager) -> Bool {

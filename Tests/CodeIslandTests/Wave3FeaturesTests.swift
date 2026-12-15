@@ -118,7 +118,7 @@ final class Wave3FeaturesTests: XCTestCase {
         ExtraConfigDirs.save([ExtraConfigDir(cli: .codex, path: extra.path)])
         ConfigInstaller.setHookIntent(.installed, for: "codex")
 
-        let hooks = #"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"~/.codeisland/codeisland-bridge --source codex"},{"type":"command","command":"keep-my-hook"}]}]}}"#
+        let hooks = #"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"~/.codeisland/codeisland-bridge --source codex"},{"type":"command","command":"keep-my-hook"}]}]}}"#
         for directory in [primary, extra] {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             try hooks.write(to: directory.appendingPathComponent("hooks.json"), atomically: true, encoding: .utf8)
@@ -130,6 +130,7 @@ final class Wave3FeaturesTests: XCTestCase {
             let remaining = try String(contentsOf: directory.appendingPathComponent("hooks.json"), encoding: .utf8)
             XCTAssertFalse(remaining.contains("codeisland-bridge"), directory.path)
             XCTAssertTrue(remaining.contains("keep-my-hook"), directory.path)
+            XCTAssertTrue(remaining.contains("Bash"), directory.path)
         }
     }
 
