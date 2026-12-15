@@ -27,6 +27,8 @@ final class NotchCardRedesignTests: XCTestCase {
         L10n.shared.language = "en"
         cardSuiteName = "CodeIsland.NotchCardRedesignTests.\(UUID().uuidString)"
         cardDefaults = UserDefaults(suiteName: cardSuiteName) ?? .standard
+        // The edge scan measures card content. The decorative glow paints the same pixels.
+        cardDefaults.set(false, forKey: SettingsKey.ambientGlowEnabled)
         MascotAnimationGate.shared.setPanelVisible(false)
     }
 
