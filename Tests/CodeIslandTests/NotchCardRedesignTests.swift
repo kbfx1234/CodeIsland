@@ -333,6 +333,27 @@ final class NotchCardRedesignTests: XCTestCase {
         XCTAssertTrue(scrolls, "the command is cut off instead of scrolling")
     }
 
+    func testEmptyCompactCardFillsTheListWidth() throws {
+        cardDefaults.set(SessionListDensity.compact.rawValue, forKey: SettingsKey.sessionListDensity)
+        var session = SessionSnapshot()
+        session.source = "codex"
+        session.cwd = "/project"
+        var withPreview = session
+        withPreview.cwd = "/other-project"
+        withPreview.lastAssistantMessage = "A recent reply"
+        withPreview.lastActivity = session.lastActivity.addingTimeInterval(-60)
+        let state = AppState()
+        state.sessions = ["empty": session, "preview": withPreview]
+        state.activeSessionId = "empty"
+        state.surface = .sessionList
+        state.refreshDerivedState()
+
+        let host = CardHost(state, defaults: cardDefaults)
+        defer { host.close() }
+        let snapshot = try host.snapshot()
+        XCTAssertGreaterThan(snapshot.compactCardWidthFraction, 0.94)
+    }
+
     // MARK: - Helpers
 
     private func assertFits(
@@ -433,6 +454,17 @@ private struct PanelSnapshot {
 
     var gapUnderPanel: CGFloat { CGFloat(height - 1 - bottomRow) / scale }
     var panelHeight: CGFloat { CGFloat(bottomRow + 1) / scale }
+
+    var compactCardWidthFraction: Double {
+        let y = Int((32 + 4 + CompactSessionRowMetrics.rowHeight / 2) * scale)
+        let panel = (0..<width).filter { !isBackdrop($0, y) }
+        let card = panel.filter {
+            let color = rgb($0, y)
+            return min(color.r, color.g, color.b) > 6
+        }
+        guard let left = card.first, let right = card.last, !panel.isEmpty else { return 0 }
+        return Double(right - left + 1) / Double(panel.count)
+    }
 
     /// Pixels of content within 5pt of the panel's left and right edges,
     /// from below the notch bar to above the rounded bottom corners. The

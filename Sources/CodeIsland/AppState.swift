@@ -3809,6 +3809,16 @@ final class AppState {
             )
             guard sessions[restoredSessionId] == nil else { continue }
             let isCodexDesktop = source == "codex" && termBundleId == Self.codexAppBundleId
+            var lastActivity = p.lastActivity
+            if isCodexDesktop, let path = p.transcriptPath {
+                // The Desktop may move the rollout away when it archives a thread.
+                // Limit the read on startup; discovery scans the full tail off the main actor.
+                guard FileManager.default.fileExists(atPath: path) else { continue }
+                if let turn = CodexDiscovery.latestCodexTurn(path: path, maxBytesToScan: 128 * 1024) {
+                    lastActivity = turn.activityDate(fileActivity: lastActivity)
+                    guard lastActivity > cutoff else { continue }
+                }
+            }
             var snapshot = SessionSnapshot(startTime: p.startTime)
             snapshot.cwd = p.cwd
             snapshot.source = source
@@ -3850,7 +3860,7 @@ final class AppState {
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
             snapshot.hooksFromAppServerDaemon = p.hooksFromAppServerDaemon ?? false
             snapshot.parentSessionId = p.parentSessionId
-            snapshot.lastActivity = p.lastActivity
+            snapshot.lastActivity = lastActivity
             snapshot.statusIsUnconfirmed = p.statusIsUnconfirmed == true
             snapshot.hasUnreadCompletion = p.hasUnreadCompletion == true
             snapshot.transcriptPath = p.transcriptPath

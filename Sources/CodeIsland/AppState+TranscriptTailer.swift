@@ -61,9 +61,9 @@ extension AppState {
         }
 
         if sessions[sessionId]?.source == "codex",
-           let turnStatus = CodexDiscovery.latestCodexTurnStatus(path: path),
+           let turn = CodexDiscovery.latestCodexTurn(path: path),
            var session = sessions[sessionId] {
-            switch turnStatus {
+            switch turn.status {
             case .processing:
                 session.status = .processing
                 session.interrupted = false
@@ -76,7 +76,9 @@ extension AppState {
                 session.currentTool = nil
                 session.toolDescription = nil
             }
-            if let modifiedAt = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date {
+            if session.termBundleId == Self.codexAppBundleId, turn.status == .idle, let finishedAt = turn.timestamp {
+                session.lastActivity = max(session.lastActivity, finishedAt)
+            } else if let modifiedAt = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date {
                 session.lastActivity = modifiedAt
             }
             sessions[sessionId] = session

@@ -125,8 +125,16 @@ final class AppStateCodexAppServerTests: XCTestCase {
         XCTAssertEqual(appState.sessions[sessionId]?.providerSessionId, rawId)
     }
 
-    func testRestoreUsesDesktopCardForSavedAliasAndKeepsLiveCLICard() {
+    func testRestoreUsesDesktopCardForSavedAliasAndKeepsLiveCLICard() throws {
         defer { SessionPersistence.clear() }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let desktopRollout = directory.appendingPathComponent("desktop.jsonl")
+        let sharedRollout = directory.appendingPathComponent("shared.jsonl")
+        try Data().write(to: desktopRollout)
+        try Data().write(to: sharedRollout)
         let rawId = "desktop-saved-alias"
         let liveId = "live-cli-thread"
         let prefix = AppState.codexAppSessionPrefix
@@ -134,7 +142,7 @@ final class AppStateCodexAppServerTests: XCTestCase {
         var alias = SessionSnapshot()
         alias.source = "codex"
         alias.providerSessionId = rawId
-        alias.transcriptPath = "/tmp/desktop-saved-alias.jsonl"
+        alias.transcriptPath = desktopRollout.path
         alias.lastUserPrompt = "saved by hook"
 
         var desktop = alias
@@ -144,7 +152,7 @@ final class AppStateCodexAppServerTests: XCTestCase {
 
         var cli = alias
         cli.providerSessionId = liveId
-        cli.transcriptPath = "/tmp/live-cli-thread.jsonl"
+        cli.transcriptPath = sharedRollout.path
         cli.cliPid = getpid()
         var sameRolloutDesktop = cli
         sameRolloutDesktop.cliPid = nil

@@ -52,6 +52,17 @@ struct CodexDesktopThreadRecord: Sendable {
 /// (`state_5.sqlite`), the subagent relations rollouts and spawn edges
 /// record, and the rollout readers (recent messages, turn status, model).
 enum CodexDiscovery {
+    struct RolloutTurn {
+        let status: ConversationTurnStatus
+        let timestamp: Date?
+
+        func activityDate(fileActivity: Date) -> Date {
+            // Codex can write settings to a finished thread long after its last turn.
+            guard status == .idle, let timestamp else { return fileActivity }
+            return min(timestamp, fileActivity)
+        }
+    }
+
     static func readModelFromCodexStore(
         cwd: String?,
         processStart: Date?,
@@ -237,6 +248,16 @@ enum CodexDiscovery {
         maxBytesToScan: UInt64 = 64 * 1024 * 1024,
         maxLineBytes: Int = 4 * 1024 * 1024
     ) -> ConversationTurnStatus? {
+        latestCodexTurn(path: path, chunkSize: chunkSize, maxBytesToScan: maxBytesToScan,
+                        maxLineBytes: maxLineBytes)?.status
+    }
+
+    static func latestCodexTurn(
+        path: String,
+        chunkSize: UInt64 = 256 * 1024,
+        maxBytesToScan: UInt64 = 64 * 1024 * 1024,
+        maxLineBytes: Int = 4 * 1024 * 1024
+    ) -> RolloutTurn? {
         guard chunkSize > 0, maxBytesToScan > 0, maxLineBytes > 0 else { return nil }
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { handle.closeFile() }
@@ -292,7 +313,9 @@ enum CodexDiscovery {
             for line in lines.reversed()
             where !line.isEmpty && line.count <= maxLineBytes {
                 if let status = codexTurnStatus(fromCompleteLine: line) {
-                    return status
+                    let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+                    let timestamp = (json?["timestamp"] as? String).flatMap(SessionDiscovery.parseISO8601Timestamp)
+                    return RolloutTurn(status: status, timestamp: timestamp)
                 }
             }
         }
@@ -393,19 +416,20 @@ enum CodexDiscovery {
 
                 let dbUpdatedAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
                 let fileModifiedAt = (try? fileManager.attributesOfItem(atPath: transcriptPath))?[.modificationDate] as? Date
-                let modifiedAt = max(dbUpdatedAt, fileModifiedAt ?? dbUpdatedAt)
-                guard modifiedAt >= now.addingTimeInterval(-freshnessWindow) else { continue }
+                let storeActivity = max(dbUpdatedAt, fileModifiedAt ?? dbUpdatedAt)
+                guard storeActivity >= now.addingTimeInterval(-freshnessWindow) else { continue }
 
-                let dbModel = SQLiteReader.sqliteColumnString(statement, index: 4)
-                let (transcriptModel, messages) = readRecentFromCodexTranscript(path: transcriptPath)
-                let turnStatus = latestCodexTurnStatus(path: transcriptPath)
+                let turn = latestCodexTurn(path: transcriptPath)
+                let modifiedAt = turn?.activityDate(fileActivity: storeActivity) ?? storeActivity
                 let isFresh = now.timeIntervalSince(modifiedAt) <= 300
-                let isActive = isFresh && turnStatus == .processing
+                let isActive = isFresh && turn?.status == .processing
                 if !isActive,
                    now.timeIntervalSince(modifiedAt) > completionSettleWindow {
                     continue
                 }
 
+                let dbModel = SQLiteReader.sqliteColumnString(statement, index: 4)
+                let (transcriptModel, messages) = readRecentFromCodexTranscript(path: transcriptPath)
                 records.append(CodexDesktopThreadRecord(
                     sessionId: sessionId,
                     cwd: cwd,
@@ -533,17 +557,22 @@ enum CodexDiscovery {
                     continue
                 }
 
-                let modifiedAt = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date ?? now
+                let fileActivity = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date ?? now
                 let codexFreshnessLimit: TimeInterval = process.startTime != nil ? -300 : -30
-                if modifiedAt.timeIntervalSince(now) < codexFreshnessLimit { continue }
+                if fileActivity.timeIntervalSince(now) < codexFreshnessLimit { continue }
 
                 let transcriptCwd = codexSessionCwd(path: file)
                 let sessionCwd = useTranscriptCwd ? transcriptCwd : (transcriptCwd ?? processCwd)
                 guard let sessionCwd, !sessionCwd.isEmpty, !SessionDiscovery.isSubagentWorktree(sessionCwd) else { continue }
 
+                let turn = latestCodexTurn(path: file)
+                let modifiedAt = process.isDesktop
+                    ? (turn?.activityDate(fileActivity: fileActivity) ?? fileActivity)
+                    : fileActivity
+                if modifiedAt.timeIntervalSince(now) < codexFreshnessLimit { continue }
+
                 let (model, messages) = readRecentFromCodexTranscript(path: file)
                 let subagentMetadata = codexSubagentMetadata(inTranscriptPath: file)
-                let turnStatus = latestCodexTurnStatus(path: file)
 
                 results.append(DiscoveredSession(
                     sessionId: identity.sessionId,
@@ -559,7 +588,7 @@ enum CodexDiscovery {
                     subagentStatus: nil,
                     agentType: subagentMetadata?.agentType,
                     agentNickname: subagentMetadata?.agentNickname,
-                    status: turnStatus.map { $0 == .processing ? .processing : .idle },
+                    status: turn.map { $0.status == .processing ? .processing : .idle },
                     termBundleId: identity.termBundleId,
                     providerSessionId: identity.providerSessionId
                 ))
