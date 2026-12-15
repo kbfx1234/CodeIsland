@@ -513,6 +513,16 @@ final class AppState {
     private let processMonitor = SessionProcessMonitor()
     /// Sessions in the grace period after their process exited, with that process.
     private var exitingSessions: [String: ProcessIdentity] = [:]
+    /// Sessions whose process tryMonitorSession is looking for by folder:
+    /// one scan at a time per card, however many hooks it gets meanwhile.
+    @ObservationIgnored
+    private(set) var processScansInFlight: Set<String> = []
+    /// Finds the TUIs, in a folder, a card that Codex's app-server daemon
+    /// feeds could be bound to. Tests swap it.
+    @ObservationIgnored
+    var codexThreadClientFinder: @Sendable (String) -> [pid_t] = {
+        AgentProcessFinder.findCodexThreadClientPids(inCwd: $0)
+    }
     /// Run-local tombstones keep passive discovery from immediately restoring cards the user removed.
     @ObservationIgnored var manuallyRemovedSessions: [String: Date] = [:]
     /// The connected group recorded at removal time; real activity revives all of its members together.
@@ -999,7 +1009,7 @@ final class AppState {
     /// parent left (`SessionProcessMonitor.isReparentedOrphan`) is SIGTERMed.
     /// Never one running Claude Code's binary as anything but its CLI — a
     /// grep its shell ran, its terminal host or a spare worker its own
-    /// supervisor reaps — however the process came to be watched.
+    /// supervisor reaps — or the Codex daemon shared by several terminals.
     nonisolated static func shouldTerminateOrphanedProcess(
         session: SessionSnapshot?,
         pid: pid_t,
@@ -1007,6 +1017,9 @@ final class AppState {
         arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
     ) -> Bool {
         if AgentProcessFinder.isClaudeCodeNonCLIProcess(pid, executablePath: executablePath, arguments: arguments) {
+            return false
+        }
+        if AgentProcessFinder.isCodexAppServerDaemon(pid, executablePath: executablePath, arguments: arguments) {
             return false
         }
         guard let session else { return true }
@@ -1329,6 +1342,14 @@ final class AppState {
             exitingSessions.removeValue(forKey: sessionId)
             return
         }
+        // 1.0.42 took Codex's app-server daemon for the process of every
+        // thread it runs, and a card restored from its sessions file still
+        // names it: the card would watch a process that outlives every TUI,
+        // and tmux routing would look under it for the pane of the TUI that
+        // started it. Its hooks come from the daemon; it looks for its TUI.
+        if sessions[sessionId]?.source == "codex" {
+            unbindCodexAppServerDaemon(sessionId)
+        }
         let currentMonitor = processMonitor.watchedProcess(for: sessionId)
 
         // Primary: use PID from bridge (works for any CLI)
@@ -1360,11 +1381,29 @@ final class AppState {
         // Fallback: scan for matching processes by CWD (source-aware)
         guard let cwd = sessions[sessionId]?.cwd else { return }
         let source = sessions[sessionId]?.source
+        // Hooks from Codex's app-server daemon name no process (`_ppid` 0):
+        // the card's own is its thread's TUI, in the card's folder. A card
+        // whose TUI just quit is ending, and a TUI found now is another's.
+        let fromCodexDaemon = source == "codex" && sessions[sessionId]?.hooksFromAppServerDaemon == true
+        if fromCodexDaemon, exitingSessions[sessionId] != nil { return }
+        // Every hook of a card still without a process asks again, and each
+        // look reads the whole process table: the one under way answers the
+        // hooks that come during it.
+        guard processScansInFlight.insert(sessionId).inserted else { return }
+        let findCodexThreadClients = codexThreadClientFinder
         Task.detached {
-            let pid = AgentProcessFinder.findPidForCwd(cwd, source: source)
+            let tuis = fromCodexDaemon ? findCodexThreadClients(cwd) : []
+            let found = fromCodexDaemon ? nil : AgentProcessFinder.findPidForCwd(cwd, source: source)
             await MainActor.run { [weak self] in
-                guard let self = self, let pid = pid,
-                      self.sessions[sessionId] != nil else { return }
+                guard let self else { return }
+                self.processScansInFlight.remove(sessionId)
+                guard self.sessions[sessionId] != nil else { return }
+                let pid = fromCodexDaemon
+                    ? (self.exitingSessions[sessionId] == nil
+                        ? Self.codexDaemonCardProcess(for: sessionId, among: tuis, sessions: self.sessions)
+                        : nil)
+                    : found
+                guard let pid else { return }
                 guard let discoveredProcess = ProcessTable.liveProcessIdentity(for: pid) else { return }
 
                 let preferredProcess: ProcessIdentity
@@ -1396,6 +1435,78 @@ final class AppState {
                 self.monitorProcess(sessionId: sessionId, process: preferredProcess)
             }
         }
+    }
+
+    /// Clears a card's process when it is Codex's app-server daemon, and
+    /// marks the card's hooks as the daemon's.
+    private func unbindCodexAppServerDaemon(_ sessionId: String) {
+        guard let pid = sessions[sessionId]?.cliPid,
+              Self.shouldUnbindCodexAppServerDaemon(
+                  pid: pid, watchedPid: processMonitor.watchedProcess(for: sessionId)?.pid
+              ) else { return }
+        sessions[sessionId]?.cliPid = nil
+        sessions[sessionId]?.cliStartTime = nil
+        sessions[sessionId]?.hooksFromAppServerDaemon = true
+    }
+
+    /// Whether a Codex card lets its process go as the app-server daemon:
+    /// only once the process's arguments say it is one. A Codex process
+    /// whose arguments can't be read may be the card's own TUI (the orphan
+    /// sweep never signals it all the same). A process the card already
+    /// watches was checked before the watch began.
+    nonisolated static func shouldUnbindCodexAppServerDaemon(
+        pid: pid_t,
+        watchedPid: pid_t?,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        pid != watchedPid && AgentProcessFinder.isCodexAppServerDaemon(
+            pid, whenArgumentsUnreadable: false, executablePath: executablePath, arguments: arguments
+        )
+    }
+
+    /// The process a card that Codex's app-server daemon feeds is bound to,
+    /// from the `codex` TUIs in its folder (`findCodexThreadClientPids`).
+    /// Its hooks name none, so the folder must leave no doubt: exactly one
+    /// of those TUIs is not another thread's, and no other card of the
+    /// daemon's in that folder is still without its own. A subagent's card
+    /// and its parent's are one family with one TUI: a family member's live
+    /// process is the card's, and no family member is a rival.
+    nonisolated static func codexDaemonCardProcess(
+        for sessionId: String,
+        among tuis: [pid_t],
+        sessions: [String: SessionSnapshot],
+        isLive: (ProcessIdentity) -> Bool = { ProcessTable.isLiveProcess($0) }
+    ) -> pid_t? {
+        guard let cwd = sessions[sessionId]?.cwd else { return nil }
+        func family(_ id: String) -> String {
+            var current = id
+            var seen: Set<String> = [id]
+            while let parent = sessions[current]?.parentSessionId, seen.insert(parent).inserted {
+                current = parent
+            }
+            return current
+        }
+        let own = family(sessionId)
+        var familyProcesses = Set<pid_t>()
+        var taken = Set<pid_t>()
+        var rivalWithout = false
+        for (id, other) in sessions where id != sessionId && other.source == "codex" && !other.isRemote {
+            let live = other.cliPid.flatMap { pid in
+                isLive(ProcessIdentity(pid: pid, startTime: other.cliStartTime)) ? pid : nil
+            }
+            if family(id) == own {
+                if let live { familyProcesses.insert(live) }
+            } else if let live {
+                taken.insert(live)
+            } else if other.hooksFromAppServerDaemon, other.cwd == cwd {
+                rivalWithout = true
+            }
+        }
+        if familyProcesses.count == 1 { return familyProcesses.first }
+        guard familyProcesses.isEmpty, !rivalWithout else { return nil }
+        let free = Set(tuis).subtracting(taken)
+        return free.count == 1 ? free.first : nil
     }
 
     typealias CompletionStyle = CodeIslandCore.CompletionStyle
@@ -3729,6 +3840,7 @@ final class AppState {
             snapshot.rexTerm = p.rexTerm
             snapshot.claudeDesktopSessionId = p.claudeDesktopSessionId
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
+            snapshot.hooksFromAppServerDaemon = p.hooksFromAppServerDaemon ?? false
             snapshot.parentSessionId = p.parentSessionId
             snapshot.lastActivity = p.lastActivity
             snapshot.statusIsUnconfirmed = p.statusIsUnconfirmed == true

@@ -66,6 +66,11 @@ struct PersistedSession: Codable {
     var rexTerm: String? = nil
     var statusIsUnconfirmed: Bool? = nil
     var hasUnreadCompletion: Bool? = nil
+    /// A card whose hooks come from Codex's app-server daemon
+    /// (`SessionSnapshot.hooksFromAppServerDaemon`), so a restored card is
+    /// still not sent to the daemon's tmux pane. nil = false, as in older
+    /// files.
+    var hooksFromAppServerDaemon: Bool? = nil
 }
 
 enum SessionPersistence {
@@ -169,7 +174,8 @@ enum SessionPersistence {
                 rexBlockId: s.rexBlockId,
                 rexTerm: s.rexTerm,
                 statusIsUnconfirmed: (s.statusIsUnconfirmed || s.status != .idle) ? true : nil,
-                hasUnreadCompletion: s.hasUnreadCompletion ? true : nil
+                hasUnreadCompletion: s.hasUnreadCompletion ? true : nil,
+                hooksFromAppServerDaemon: s.hooksFromAppServerDaemon ? true : nil
             )
         }
         do {

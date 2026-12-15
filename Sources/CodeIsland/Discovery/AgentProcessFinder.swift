@@ -724,14 +724,98 @@ enum AgentProcessFinder {
         return processes
     }
 
-    private static func bundledCodexProcessRole(pid: pid_t, executablePath path: String) -> CodexProcessRole? {
-        let parent = ProcessTable.parentPid(of: pid)
+    /// Codex's app-server daemon (`CLIProcessResolver.isCodexAppServerDaemon`).
+    /// A Codex process whose arguments can't be read (another user's) could
+    /// be; `whenArgumentsUnreadable` is what it is taken for, by which mistake
+    /// costs more. The orphan sweep and the TUI finder take it for the daemon,
+    /// which must never be signalled; a card letting its process go doesn't,
+    /// as that process may be the card's own TUI.
+    static func isCodexAppServerDaemon(
+        _ pid: pid_t,
+        whenArgumentsUnreadable: Bool = true,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        guard let path = executablePath(pid),
+              CLIProcessResolver.sourceMatchesExecutablePath(path, source: "codex") else { return false }
+        guard let args = arguments(pid) else { return whenArgumentsUnreadable }
+        return CLIProcessResolver.isCodexAppServerDaemon(arguments: args)
+    }
+
+    /// The processes that can be the terminal side of a thread Codex's
+    /// app-server daemon runs (`CLIProcessResolver.isCodexThreadClient`) in
+    /// `cwd`: launched there, or pointed there by `-C`, and never one with
+    /// `--worktree` (`CLIProcessResolver.codexThreadFolder`). What a card
+    /// whose hooks come from the daemon (`_ppid` 0) watches.
+    /// Homebrew's cask, the standalone package, cargo, and npm on a Node with
+    /// `process.execve` all run the native binary, which `findCodexProcesses`
+    /// doesn't match; an older Node's launcher runs it as a child, found here
+    /// instead of the launcher, so each TUI is one process. Never Desktop's
+    /// binary, a process ChatGPT's bundled binary runs for Desktop, or one
+    /// the daemon runs (a tool call, a nested `codex exec`): no TUI runs
+    /// below the daemon. Discovery doesn't use this.
+    static func findCodexThreadClientPids(
+        inCwd cwd: String,
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) },
+        workingDirectory: (pid_t) -> String? = { ProcessTable.getCwd(for: $0) },
+        parentPid: (pid_t) -> pid_t? = { ProcessTable.parentPid(of: $0) }
+    ) -> [pid_t] {
+        (candidatePids ?? ProcessTable.allProcessIds()).filter { pid in
+            guard let path = executablePath(pid),
+                  CLIProcessResolver.sourceMatchesExecutablePath(path, source: "codex"),
+                  !isCodexExecutablePath(path),
+                  let args = arguments(pid),
+                  CLIProcessResolver.isCodexThreadClient(executablePath: path, arguments: args),
+                  let launchFolder = workingDirectory(pid),
+                  CLIProcessResolver.codexThreadFolder(arguments: args, launchFolder: launchFolder) == cwd else {
+                return false
+            }
+            if isBundledCodexCLIPath(path),
+               bundledCodexProcessRole(
+                   pid: pid, executablePath: path, parentPid: parentPid,
+                   parentExecutablePath: executablePath, arguments: arguments
+               ) != .session {
+                return false
+            }
+            return !runsUnderCodexAppServerDaemon(
+                pid, executablePath: executablePath, arguments: arguments, parentPid: parentPid
+            )
+        }
+    }
+
+    /// Whether an ancestor of `pid` is Codex's app-server daemon.
+    private static func runsUnderCodexAppServerDaemon(
+        _ pid: pid_t,
+        executablePath: (pid_t) -> String?,
+        arguments: (pid_t) -> [String]?,
+        parentPid: (pid_t) -> pid_t?
+    ) -> Bool {
+        var current = pid
+        var seen: Set<pid_t> = [pid]
+        for _ in 0..<32 {
+            guard let parent = parentPid(current), parent > 1, seen.insert(parent).inserted else { return false }
+            if isCodexAppServerDaemon(parent, executablePath: executablePath, arguments: arguments) { return true }
+            current = parent
+        }
+        return false
+    }
+
+    static func bundledCodexProcessRole(
+        pid: pid_t,
+        executablePath path: String,
+        parentPid: (pid_t) -> pid_t? = { ProcessTable.parentPid(of: $0) },
+        parentExecutablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> CodexProcessRole? {
+        let parent = parentPid(pid)
         // CodeIsland's own app-server client runs this binary too, from `/`;
         // as a session process it would claim every CLI rollout.
         if parent == getpid() { return nil }
 
-        var ancestry = [ProcessAncestor(pid: pid, executablePath: path, arguments: ProcessTable.getProcessArgs(pid) ?? [])]
-        if let parent, let parentPath = ProcessTable.executablePath(for: parent) {
+        var ancestry = [ProcessAncestor(pid: pid, executablePath: path, arguments: arguments(pid) ?? [])]
+        if let parent, let parentPath = parentExecutablePath(parent) {
             ancestry.append(ProcessAncestor(
                 pid: parent,
                 executablePath: parentPath,

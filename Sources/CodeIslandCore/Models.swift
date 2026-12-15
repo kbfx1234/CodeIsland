@@ -316,6 +316,35 @@ public enum CLIProcessResolver {
         return arguments[index]
     }
 
+    /// Codex's app-server daemon, the shared background server Codex CLI's
+    /// TUI runs its threads in by default since 0.157 (`daemon_auto_start`):
+    /// the first TUI starts it, detached, from the package under
+    /// `~/.codex/packages/app-server-daemon` as `codex app-server --listen
+    /// unix:// [--remote-control] --analytics-default-enabled [-c …]
+    /// [--managed-daemon]`, and every TUI connects to it. Any app-server a
+    /// user puts on a socket (`unix://PATH`, `ws://IP:PORT`) serves whoever
+    /// connects as well. It runs every client's threads and fires their
+    /// hooks, and it outlives the TUI that started it: it is never one
+    /// session's process. An app-server on stdio, the default, has the one
+    /// client that started it: Codex Desktop, an IDE, Claude Code's Codex
+    /// plugin.
+    public static func isCodexAppServerDaemon(arguments: [String]) -> Bool {
+        guard isCodexAppServerInvocation(arguments) else { return false }
+        for (index, argument) in arguments.enumerated() {
+            if argument == "--managed-daemon" || argument == "--remote-control" { return true }
+            let listen: String?
+            if argument == "--listen" {
+                listen = arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
+            } else if argument.hasPrefix("--listen=") {
+                listen = String(argument.dropFirst("--listen=".count))
+            } else {
+                listen = nil
+            }
+            if let listen, !listen.lowercased().hasPrefix("stdio") { return true }
+        }
+        return false
+    }
+
     /// Subcommands that never write a rollout. ChatGPT keeps `exec-server`
     /// (cloud environments) running next to Desktop's app-server, from its
     /// Resources directory.
@@ -327,9 +356,11 @@ public enum CLIProcessResolver {
     /// What a process running ChatGPT's bundled Codex binary is to session
     /// discovery, from its argv and its parent (`ancestry[0]` is the Codex
     /// process). The same file runs Desktop's app-server, which hosts every
-    /// Desktop thread; ChatGPT's helpers, which host none and must not claim
-    /// rollouts by cwd; and everything else (a terminal TUI, `exec`, the
-    /// app-server Claude Code's Codex plugin starts), which owns its own.
+    /// Desktop thread; ChatGPT's helpers and an app-server daemon
+    /// (``isCodexAppServerDaemon(arguments:)``), which host no thread of
+    /// their own and must not claim rollouts by cwd; and everything else (a
+    /// terminal TUI, `exec`, the app-server Claude Code's Codex plugin
+    /// starts), which owns its own.
     public static func codexBundledProcessRole(ancestry: [ProcessAncestor]) -> CodexProcessRole? {
         guard let process = ancestry.first else { return nil }
         if codexDesktopTermBundle(ancestry: ancestry) != nil {
@@ -339,7 +370,99 @@ public enum CLIProcessResolver {
            codexNonSessionSubcommands.contains(subcommand) {
             return nil
         }
+        if isCodexAppServerDaemon(arguments: process.arguments) {
+            return nil
+        }
         return .session
+    }
+
+    /// What a `codex` that is never a thread's terminal side runs, besides
+    /// ``codexNonSessionSubcommands``: every app-server (the daemon, and the
+    /// one on stdio an IDE starts in the same folder), and the rest of Codex
+    /// 0.173's commands that run no thread of their own (`Subcommand` in
+    /// codex-rs/cli/src/main.rs; `a` and `cloud-tasks` are aliases,
+    /// `mcp-server` an older release's).
+    static let codexNonClientSubcommands: Set<String> = codexNonSessionSubcommands.union([
+        "app-server", "a", "app", "archive", "cloud-tasks", "delete", "doctor",
+        "execpolicy", "git-credential", "mcp-server", "migrate-nfs-db",
+        "migrate-rollouts", "plugin", "queue", "remote-control", "tcp-tunnel",
+        "unarchive", "update",
+    ])
+
+    /// A `codex` that can be the terminal side of a thread the app-server
+    /// daemon runs (``isCodexAppServerDaemon(arguments:)``): the TUI
+    /// (`codex`, `codex "a prompt"`, `resume`, `fork`, `agents`), `exec`
+    /// or `review`. The daemon's hooks name no process, so this is what a
+    /// card of theirs looks for in its folder. Run as `codex`: for tool
+    /// calls, in the thread's folder, Codex runs its own binary as
+    /// `apply_patch` (argv[0]) and as `--codex-run-as-…` helpers (argv[1];
+    /// codex-rs/arg0, rust-v0.173.0).
+    public static func isCodexThreadClient(executablePath: String, arguments: [String]) -> Bool {
+        guard sourceMatchesExecutablePath(executablePath, source: "codex"),
+              let program = arguments.first,
+              (program as NSString).lastPathComponent == "codex" else { return false }
+        if arguments.count > 1, arguments[1].hasPrefix("--codex-run-as-") { return false }
+        if runsCodexServer(arguments) { return false }
+        guard let subcommand = codexSubcommand(arguments) else { return true }
+        return !codexNonClientSubcommands.contains(subcommand)
+    }
+
+    /// The servers a `codex` can run, each never a thread's terminal side.
+    static let codexServerSubcommands: Set<String> = ["app-server", "mcp-server", "exec-server"]
+
+    /// Whether a `codex` runs one of ``codexServerSubcommands``, named
+    /// anywhere before `--`. ``codexSubcommand(_:)`` reads past `-c` pairs
+    /// only, so any other option in front hides it: `--profile p
+    /// app-server`, `-m o3 mcp-server`, `--config=k=v exec-server`. Telling
+    /// an option's value from a subcommand needs Codex's whole option table;
+    /// only `-C`/`--cd`'s, a folder that can bear such a name, is read past.
+    static func runsCodexServer(_ arguments: [String]) -> Bool {
+        var index = 1
+        while index < arguments.count, arguments[index] != "--" {
+            let argument = arguments[index]
+            if codexServerSubcommands.contains(argument) { return true }
+            index += argument == "-C" || argument == "--cd" ? 2 : 1
+        }
+        return false
+    }
+
+    /// The folder a `codex` launched in `launchFolder` runs its thread in,
+    /// as Codex 0.173 resolves it (core/src/config/mod.rs): `-C`/`--cd DIR`,
+    /// against the launch folder when relative, made lexically normal
+    /// (utils/absolute-path/src/absolutize.rs); otherwise the launch folder,
+    /// as Codex never changes its own. Nil for `--worktree`: the thread runs
+    /// in a new managed worktree that no argument names. Not seen here: a
+    /// thread moved by `/cd` or `/worktree`, or a resume that goes back to
+    /// the session's own folder.
+    public static func codexThreadFolder(arguments: [String], launchFolder: String) -> String? {
+        var folder: String?
+        var index = 1
+        while index < arguments.count, arguments[index] != "--" {
+            let argument = arguments[index]
+            index += 1
+            if argument == "--worktree" { return nil }
+            if argument == "-C" || argument == "--cd" {
+                if index < arguments.count { folder = arguments[index] }
+                index += 1
+            } else if argument.hasPrefix("--cd=") {
+                folder = String(argument.dropFirst("--cd=".count))
+            } else if argument.hasPrefix("-C=") {
+                folder = String(argument.dropFirst("-C=".count))
+            } else if argument.hasPrefix("-C") {
+                folder = String(argument.dropFirst("-C".count))
+            }
+        }
+        guard let folder else { return launchFolder }
+        var components: [Substring] = []
+        for component in (folder.hasPrefix("/") ? folder : launchFolder + "/" + folder).split(separator: "/") {
+            if component == "." { continue }
+            if component == ".." {
+                if !components.isEmpty { components.removeLast() }
+                continue
+            }
+            components.append(component)
+        }
+        return "/" + components.joined(separator: "/")
     }
 
     /// Walk the process ancestry and return the first known CLI source whose binary
