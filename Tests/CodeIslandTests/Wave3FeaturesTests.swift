@@ -100,6 +100,39 @@ final class Wave3FeaturesTests: XCTestCase {
         )
     }
 
+    func testOnboardingOptOutRemovesExistingManagedHooksFromPrimaryAndExtraRoots() throws {
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("onboarding-hooks-\(UUID())")
+        let primary = scratch.appendingPathComponent("primary")
+        let extra = scratch.appendingPathComponent("extra")
+        let defaults = DefaultsSandbox(keys: [
+            ConfigInstaller.intentKey(for: "codex"), "cli_enabled_codex", ExtraConfigDirs.preferenceKey,
+        ])
+        let savedHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
+        defer {
+            if let savedHome { setenv("CODEX_HOME", savedHome, 1) } else { unsetenv("CODEX_HOME") }
+            defaults.restore()
+            try? fm.removeItem(at: scratch)
+        }
+        setenv("CODEX_HOME", primary.path, 1)
+        ExtraConfigDirs.save([ExtraConfigDir(cli: .codex, path: extra.path)])
+        ConfigInstaller.setHookIntent(.installed, for: "codex")
+
+        let hooks = #"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"~/.codeisland/codeisland-bridge --source codex"},{"type":"command","command":"keep-my-hook"}]}]}}"#
+        for directory in [primary, extra] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try hooks.write(to: directory.appendingPathComponent("hooks.json"), atomically: true, encoding: .utf8)
+        }
+
+        XCTAssertTrue(ConfigInstaller.applyOnboardingSelection(detectedSources: ["codex"], selectedSources: []))
+        XCTAssertEqual(ConfigInstaller.hookIntent(for: "codex"), .uninstalled)
+        for directory in [primary, extra] {
+            let remaining = try String(contentsOf: directory.appendingPathComponent("hooks.json"), encoding: .utf8)
+            XCTAssertFalse(remaining.contains("codeisland-bridge"), directory.path)
+            XCTAssertTrue(remaining.contains("keep-my-hook"), directory.path)
+        }
+    }
+
     // MARK: - 3. Drag-and-Drop Path Escaping & Quick Replies
 
     func testFileDropFormatterEscapesSpacesAndSpecialCharacters() {

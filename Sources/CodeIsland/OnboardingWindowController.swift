@@ -126,7 +126,8 @@ private struct OnboardingWizardView: View {
     @State private var step = 0
     @State private var tools: [OnboardingToolChoice] = []
     @State private var selectedSources: Set<String> = []
-    @State private var hooksApplied = false
+    @State private var applyingTools = false
+    @State private var toolInstallFailed = false
 
     enum DemoState: Equatable {
         case idle
@@ -164,7 +165,7 @@ private struct OnboardingWizardView: View {
             // Step content
             Group {
                 switch step {
-                case 0: toolsStep
+                case 0: toolsStep.disabled(applyingTools)
                 case 1: styleStep
                 default: demoStep
                 }
@@ -291,6 +292,11 @@ private struct OnboardingWizardView: View {
             Text(l10n["onboarding_step1_footer_hint"])
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+            if toolInstallFailed {
+                Text(l10n["install_failed"])
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+            }
         }
     }
 
@@ -495,12 +501,16 @@ private struct OnboardingWizardView: View {
 
             Spacer()
 
+            if applyingTools {
+                ProgressView().controlSize(.small)
+            }
             if step < 2 {
                 Button(l10n["onboarding_next"]) {
                     if step == 0 {
                         applySelectedTools()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
                     }
-                    withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -512,6 +522,7 @@ private struct OnboardingWizardView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .disabled(applyingTools)
     }
 
     // MARK: Actions
@@ -547,16 +558,24 @@ private struct OnboardingWizardView: View {
     }
 
     private func applySelectedTools() {
-        guard !hooksApplied else { return }
-        hooksApplied = true
-        let detected = tools.filter(\.detected)
+        guard !applyingTools else { return }
+        applyingTools = true
+        toolInstallFailed = false
+        let detected = tools.filter(\.detected).map(\.source)
         let chosen = selectedSources
-        for tool in detected {
-            let intent: HookInstallIntent = chosen.contains(tool.source) ? .installed : .uninstalled
-            ConfigInstaller.setHookIntent(intent, for: tool.source)
-        }
-        Task.detached(priority: .userInitiated) {
-            _ = ConfigInstaller.install()
+        Task { @MainActor in
+            let succeeded = await Task.detached(priority: .userInitiated) {
+                ConfigInstaller.applyOnboardingSelection(detectedSources: detected, selectedSources: chosen)
+            }.value
+            if detected.contains("aiwork") || detected.contains("aiwork-cli") {
+                appState?.pruneDisabledAiWorkSessions()
+                appState?.startAiWorkWatcher()
+            }
+            applyingTools = false
+            toolInstallFailed = !succeeded
+            if succeeded {
+                withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
+            }
         }
     }
 

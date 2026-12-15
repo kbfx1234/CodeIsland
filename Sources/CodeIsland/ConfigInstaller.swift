@@ -190,6 +190,8 @@ struct CustomCLIConfig: Codable, Identifiable, Equatable {
 }
 
 struct ConfigInstaller {
+    // Startup and repair must finish writing a source before a user toggle can remove its hooks.
+    private static let hookMutationLock = NSRecursiveLock()
     private static let codeislandDir = NSHomeDirectory() + "/.codeisland"
     private static let bridgePath = codeislandDir + "/codeisland-bridge"
     private static let hookScriptPath = codeislandDir + "/codeisland-hook.sh"
@@ -1105,6 +1107,8 @@ struct ConfigInstaller {
     // MARK: - Install / Uninstall
 
     static func install() -> Bool {
+        hookMutationLock.lock()
+        defer { hookMutationLock.unlock() }
         let fm = FileManager.default
 
         // Ensure ~/.codeisland, a folder of this user's alone
@@ -1288,6 +1292,8 @@ struct ConfigInstaller {
     }
 
     static func repairPrimaryHooks(source: String) -> Bool {
+        hookMutationLock.lock()
+        defer { hookMutationLock.unlock() }
         guard isEnabled(source: source), cliExists(source: source) else { return false }
         repairHookRuntime()
         return installPrimaryHooks(source: source, fm: .default)
@@ -1480,6 +1486,8 @@ struct ConfigInstaller {
     /// intent and installs or uninstalls its hooks.
     @discardableResult
     static func setEnabled(source: String, enabled: Bool) -> Bool {
+        hookMutationLock.lock()
+        defer { hookMutationLock.unlock() }
         setHookIntent(enabled ? .installed : .uninstalled, for: source)
         let fm = FileManager.default
         // Claude / Codex / Grok: the switch covers the extra config roots too.
@@ -1513,6 +1521,22 @@ struct ConfigInstaller {
             }
             return true
         }
+    }
+
+    static func applyOnboardingSelection(detectedSources: [String], selectedSources: Set<String>) -> Bool {
+        hookMutationLock.lock()
+        defer { hookMutationLock.unlock() }
+
+        var succeeded = true
+        for source in detectedSources {
+            let enabled = selectedSources.contains(source)
+            if enabled, hookIntent(for: source) == .installed {
+                let health = hookConfigurationHealth(source: source, installed: isInstalled(source: source))
+                if health == .configured || health == .partial { continue }
+            }
+            if !setEnabled(source: source, enabled: enabled) { succeeded = false }
+        }
+        return succeeded
     }
 
     private static func installPrimaryHooks(source: String, fm: FileManager) -> Bool {
@@ -1550,6 +1574,8 @@ struct ConfigInstaller {
 
     /// Check all installed CLIs and repair missing hooks. Returns names of repaired CLIs.
     static func verifyAndRepair() -> [String] {
+        hookMutationLock.lock()
+        defer { hookMutationLock.unlock() }
         let fm = FileManager.default
         // Ensure bridge binary and hook script are current
         installBridgeBinary(fm: fm)
