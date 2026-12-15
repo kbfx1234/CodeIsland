@@ -1272,6 +1272,9 @@ struct ConfigInstaller {
         let fm = FileManager.default
         let cli = allCLIs.first { $0.source == source }
         if !installed {
+            if let cli, source == "kiro", !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot(for: cli), fm: fm) {
+                return .missing
+            }
             if let cli, shouldPreservePartialHooks(for: cli, fm: fm) { return .partial }
             return .missing
         }
@@ -3443,7 +3446,9 @@ struct ConfigInstaller {
 
     static func isKiroGlobalHooksInstalled(kiroRoot: String, fm: FileManager) -> Bool {
         kiroGlobalHookFiles(kiroRoot: kiroRoot).allSatisfy { file in
-            guard let list = parseJSONFile(at: file.path, fm: fm)?["hooks"] as? [Any] else { return false }
+            guard let document = parseJSONFile(at: file.path, fm: fm),
+                  (document["version"] as? String) == "v1",
+                  let list = document["hooks"] as? [Any] else { return false }
             return kiroHookList(list, holdsOursFor: file.events.map { $0.0 })
         }
     }
@@ -3527,7 +3532,15 @@ struct ConfigInstaller {
         ownFile: Bool,
         fm: FileManager
     ) -> Bool {
-        let originalText = fm.contents(atPath: path).flatMap { String(data: $0, encoding: .utf8) }
+        let originalText: String?
+        if fm.fileExists(atPath: path) {
+            guard let data = fm.contents(atPath: path), let existing = String(data: data, encoding: .utf8) else {
+                return false
+            }
+            originalText = existing
+        } else {
+            originalText = nil
+        }
         var text = originalText ?? ""
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard ownFile else { return false }
@@ -3535,9 +3548,13 @@ struct ConfigInstaller {
         }
         guard let document = parseJSONString(text),
               document["hooks"] == nil || document["hooks"] is [Any] else { return false }
-        if ownFile, document["version"] == nil {
-            guard let withVersion = JSONMinimalEditor.setTopLevelValue(in: text, key: "version", value: "v1") else { return false }
-            text = withVersion
+        if ownFile {
+            if let version = document["version"] {
+                guard (version as? String) == "v1" else { return false }
+            } else {
+                guard let withVersion = JSONMinimalEditor.setTopLevelValue(in: text, key: "version", value: "v1") else { return false }
+                text = withVersion
+            }
         }
         var list = document["hooks"] as? [Any] ?? []
         var missing = events

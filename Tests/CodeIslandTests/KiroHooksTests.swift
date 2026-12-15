@@ -179,12 +179,15 @@ final class KiroHooksTests: XCTestCase {
 
     func testAnUnreadableV3FileIsLeftAlone() throws {
         try fm.createDirectory(atPath: kiroRoot + "/hooks", withIntermediateDirectories: true)
-        let broken = Data("{ \"version\": \"v1\", \"hooks\": [ oops".utf8)
-        try broken.write(to: URL(fileURLWithPath: statusPath))
         let cli = try kiroCLI()
-        XCTAssertFalse(ConfigInstaller.installExternalHooks(cli: cli, fm: fm))
-        XCTAssertEqual(try bytes(statusPath), broken)
-        XCTAssertFalse(ConfigInstaller.isHooksInstalled(for: cli, fm: fm))
+        let malformed = Data("{ \"version\": \"v1\", \"hooks\": [ oops".utf8)
+        let unknownVersion = Data("{\"version\": \"newer\", \"hooks\": []}".utf8)
+        for original in [malformed, Data([0xff]), unknownVersion] {
+            try original.write(to: URL(fileURLWithPath: statusPath))
+            XCTAssertFalse(ConfigInstaller.installExternalHooks(cli: cli, fm: fm))
+            XCTAssertEqual(try bytes(statusPath), original)
+            XCTAssertFalse(ConfigInstaller.isHooksInstalled(for: cli, fm: fm))
+        }
     }
 
     // MARK: - The agent file once V3 has listed it
