@@ -161,7 +161,7 @@ final class SSHForwarder {
         var args: [String] = [
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5",
-        ]
+        ] + RemoteInstaller.noMultiplexing + RemoteInstaller.noForwarding
         if let port = host.port {
             args += ["-p", String(port)]
         }

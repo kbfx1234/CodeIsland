@@ -13,6 +13,11 @@ final class SSHForwarderTests: XCTestCase {
         XCTAssertEqual(args, [
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+            "-o", "ForwardAgent=no",
+            "-o", "ForwardX11=no",
+            "-o", "ClearAllForwardings=yes",
             "--", "alice@192.168.1.10", "rm", "-f", "--", "/tmp/codeisland-501.sock",
         ])
     }
@@ -180,6 +185,49 @@ final class SSHForwarderTests: XCTestCase {
                 XCTAssertEqual(args.firstIndex(of: "--"), target.map { $0 - 1 }, "an option after the end of options: \(args)")
             }
         }
+    }
+
+    /// No ssh of the island's goes through a multiplexing master or starts
+    /// one: a master made before a sleep or a network change hangs whatever
+    /// is sent through it, and one a short command started would outlive it
+    /// holding its output (#394, #190).
+    func testNoSSHSharesOrStartsAMultiplexingMaster() {
+        let host = RemoteHost(name: "test", host: "devbox", user: "alice", port: 2222, identityFile: "~/.ssh/id")
+        let runs = [
+            SSHForwarder.tunnelArguments(host: host, localSocketPath: "/tmp/l.sock", remoteSocketPath: "/tmp/r.sock"),
+            SSHForwarder.cleanupArguments(host: host, remoteSocketPath: "/tmp/r.sock"),
+            RemoteInstaller.sshArguments(host: host),
+        ]
+        for args in runs {
+            let options = args.prefix(while: { $0 != "--" })
+            XCTAssertTrue(options.contains("ControlMaster=no"), "\(args)")
+            XCTAssertTrue(options.contains("ControlPath=none"), "\(args)")
+        }
+    }
+
+    /// A short command of the island's forwards nothing to the host. With
+    /// `ForwardAgent yes` (or a forwarded GPG agent socket) in ssh_config for
+    /// the host, every socket check, upload and install handed the user's
+    /// agent to whoever holds that account, or root, there for as long as it
+    /// ran — at every connect, retry and wake, with nobody at the Mac. The
+    /// tunnel opens no session (`-N`): ssh asks the host to forward no agent
+    /// and no X11 display through it, and it keeps its own `-R`.
+    func testNoShortSSHCommandForwardsTheAgentOrAnythingElse() {
+        let host = RemoteHost(name: "test", host: "devbox", user: "alice", port: 2222, identityFile: "~/.ssh/id")
+        let shortCommands = [
+            SSHForwarder.cleanupArguments(host: host, remoteSocketPath: "/tmp/r.sock"),
+            RemoteInstaller.sshArguments(host: host),
+        ]
+        for args in shortCommands {
+            let options = args.prefix(while: { $0 != "--" })
+            XCTAssertTrue(options.contains("ForwardAgent=no"), "\(args)")
+            XCTAssertTrue(options.contains("ForwardX11=no"), "\(args)")
+            XCTAssertTrue(options.contains("ClearAllForwardings=yes"), "\(args)")
+        }
+        let tunnel = SSHForwarder.tunnelArguments(host: host, localSocketPath: "/tmp/l.sock", remoteSocketPath: "/tmp/r.sock")
+        XCTAssertTrue(tunnel.contains("-N"))
+        XCTAssertFalse(tunnel.contains("ClearAllForwardings=yes"), "it would clear the tunnel's own -R")
+        XCTAssertTrue(tunnel.contains("-R"))
     }
 
     /// What ssh is never given: a host, user or identity file that starts
