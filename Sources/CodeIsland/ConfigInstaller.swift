@@ -664,8 +664,10 @@ struct ConfigInstaller {
             rootOverride: { ConfigInstaller.kimiHome() },
             displayPathOverride: { ConfigInstaller.displayKimiConfigPath() }
         ),
-        // Kiro CLI — agent-scoped JSON at ~/.kiro/agents/codeisland.json.
-        // User must launch with `kiro --agent codeisland` for hooks to fire (#127).
+        // Kiro CLI — agent-scoped JSON at ~/.kiro/agents/codeisland.json, the
+        // hooks Kiro's V2 harness runs for `kiro-cli --agent codeisland` (#127).
+        // V3, its default since Kiro CLI 3.0, runs CodeIsland's files in
+        // ~/.kiro/hooks in every session too (installKiroGlobalHooks).
         CLIConfig(
             name: "Kiro", source: "kiro",
             configPath: ".kiro/agents/codeisland.json", configKey: "hooks",
@@ -1270,6 +1272,9 @@ struct ConfigInstaller {
         let fm = FileManager.default
         let cli = allCLIs.first { $0.source == source }
         if !installed {
+            if let cli, source == "kiro", !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot(for: cli), fm: fm) {
+                return .missing
+            }
             if let cli, shouldPreservePartialHooks(for: cli, fm: fm) { return .partial }
             return .missing
         }
@@ -1357,6 +1362,8 @@ struct ConfigInstaller {
         // MiniMax Code CLI: detect the data root (honors $MINIMAX_DATA_DIR) —
         // the plugin dir only exists AFTER we install hooks.
         if source == "minimax" { return minimaxPresenceDetected() }
+        // Kiro: its home, before CodeIsland has made agents/ or hooks/ in it.
+        if source == "kiro" { return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.kiro") }
         guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
         return FileManager.default.fileExists(atPath: cli.dirPath)
     }
@@ -1598,6 +1605,10 @@ struct ConfigInstaller {
             } else if cli.format == .zcode {
                 // Config lives one level below the app's real root (#245).
                 dirExists = fm.fileExists(atPath: NSHomeDirectory() + "/.zcode")
+            } else if cli.source == "kiro" {
+                // ~/.kiro is Kiro's own; its agents/ and hooks/ folders may
+                // not be there yet.
+                dirExists = fm.fileExists(atPath: kiroRoot(for: cli))
             } else if cli.source == "minimax" {
                 // The plugin pack lives two levels under the data root, so the
                 // generic dirPath check would never exist pre-install; the
@@ -1642,6 +1653,16 @@ struct ConfigInstaller {
                 }
                 continue
             }
+            // Kiro CLI V3's hooks folder holds CodeIsland's own files, put right
+            // whatever the agent file below holds (a user may have pruned it, #182).
+            if cli.source == "kiro" {
+                let kiroRoot = kiroRoot(for: cli)
+                if !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot, fm: fm),
+                   installKiroGlobalHooks(kiroRoot: kiroRoot, fm: fm),
+                   isKiroGlobalHooksInstalled(kiroRoot: kiroRoot, fm: fm) {
+                    repaired.append(cli.name)
+                }
+            }
             if isHooksInstalled(for: cli, fm: fm) { continue }
             // #182: respect a user who deleted some hook events by hand — don't
             // re-add them unless nothing of ours remains or a stale entry needs
@@ -1653,7 +1674,7 @@ struct ConfigInstaller {
                 }
             } else {
                 guard installExternalHooks(cli: cli, fm: fm) else { continue }
-                if isHooksInstalled(for: cli, fm: fm) {
+                if isHooksInstalled(for: cli, fm: fm), !repaired.contains(cli.name) {
                     repaired.append(cli.name)
                 }
             }
@@ -1951,6 +1972,8 @@ struct ConfigInstaller {
             return installMinimaxHooks(cli: cli, fm: fm)
         }
 
+        // Kiro CLI V3's hooks folder, written beside the agent file below.
+        var kiroFolderWritten = true
         if cli.format == .copilot {
             // Copilot: check root ~/.copilot exists, create hooks subdir if needed
             let rootDir = NSHomeDirectory() + "/.copilot"
@@ -1969,10 +1992,17 @@ struct ConfigInstaller {
             }
         } else if cli.format == .kiroAgent {
             // Kiro: check ~/.kiro exists; create agents/ subdir if needed.
-            let kiroRoot = NSHomeDirectory() + "/.kiro"
+            let kiroRoot = cli.source == "kiro" ? kiroRoot(for: cli) : NSHomeDirectory() + "/.kiro"
             guard fm.fileExists(atPath: kiroRoot) else { return true }
+            if cli.source == "kiro" {
+                kiroFolderWritten = installKiroGlobalHooks(kiroRoot: kiroRoot, fm: fm)
+            }
             if !fm.fileExists(atPath: cli.dirPath) {
                 try? fm.createDirectory(atPath: cli.dirPath, withIntermediateDirectories: true)
+            }
+            // Once V3 has made the agent's hooks a list, they stay one.
+            if parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] is [Any] {
+                return installKiroAgentHookList(cli: cli, fm: fm) && kiroFolderWritten
             }
         } else if cli.format == .antigravityNamed {
             // Google Antigravity shares the ~/.gemini root with the plain Gemini
@@ -2107,11 +2137,11 @@ struct ConfigInstaller {
         } else if cli.format == .kiroAgent, (originalText == nil || originalText?.isEmpty == true) {
             // Kiro agent JSON requires at minimum a "name" field. Seed a minimal agent
             // skeleton so the file is a valid Kiro agent the user can launch with
-            // `kiro --agent codeisland`.
+            // `kiro-cli --agent codeisland`.
             seeded = """
             {
               "name": "codeisland",
-              "description": "Auto-generated by CodeIsland — relays Kiro hook events to the macOS Dynamic Island. Launch with `kiro --agent codeisland`."
+              "description": "Auto-generated by CodeIsland — relays Kiro hook events to the macOS Dynamic Island. With Kiro CLI's V2 harness, launch with `kiro-cli --agent codeisland`; V3 runs CodeIsland's hooks in ~/.kiro/hooks without it."
             }
             """
         }
@@ -2122,7 +2152,7 @@ struct ConfigInstaller {
             key: cli.configKey,
             value: hooks,
             fm: fm
-        ) else { return false }
+        ), kiroFolderWritten else { return false }
         // A hooks.json without the activation flag is not an installed Codex
         // integration. Extra roots perform their own shared-file ownership check
         // before activating; primary install/toggle/repair must propagate failure.
@@ -3340,6 +3370,14 @@ struct ConfigInstaller {
             return
         }
 
+        if cli.format == .kiroAgent {
+            if cli.source == "kiro" { uninstallKiroGlobalHooks(kiroRoot: kiroRoot(for: cli), fm: fm) }
+            if parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] is [Any] {
+                removeKiroHooks(at: cli.fullPath, keepingAnEmptyList: false, fm: fm)
+                return
+            }
+        }
+
         guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
               var hooks = root[cli.configKey] as? [String: Any],
               let originalText = fm.contents(atPath: cli.fullPath).flatMap({ String(data: $0, encoding: .utf8) })
@@ -3356,6 +3394,196 @@ struct ConfigInstaller {
         if let merged, let data = merged.data(using: .utf8) {
             // Through a symlinked config file, not over it.
             ConfigPathIdentity.write(data, to: cli.fullPath, fileManager: fm)
+        }
+    }
+
+    // MARK: - Kiro CLI: V3's hooks folder and the agent file
+
+    /// The Kiro CLI's home, ~/.kiro: its agent file's folder's parent.
+    static func kiroRoot(for cli: CLIConfig) -> String {
+        (cli.dirPath as NSString).deletingLastPathComponent
+    }
+
+    /// CodeIsland's files in the folder Kiro CLI's V3 harness, its default for
+    /// chat since 3.0, reads in every session (kiro.dev/docs/hooks.md): each
+    /// `{"version": "v1", "hooks": [{name, trigger, action, timeout}]}` with
+    /// PascalCase triggers, here with the events (and timeouts, in seconds)
+    /// each holds. V2 never reads the folder, and keeps the agent file. A
+    /// PermissionRequest hook, from Kiro CLI 3.4, has a file of its own, so
+    /// that an earlier V3 which rejects the trigger still runs the rest.
+    static func kiroGlobalHookFiles(kiroRoot: String) -> [(path: String, events: [(String, Int)])] {
+        let folder = (kiroRoot as NSString).appendingPathComponent("hooks")
+        return [
+            ((folder as NSString).appendingPathComponent("codeisland.json"), [
+                ("SessionStart", 5),
+                ("UserPromptSubmit", 5),
+                ("PreToolUse", 5),
+                ("PostToolUse", 5),
+                ("Stop", 5),
+                ("SessionEnd", 5),
+            ]),
+            ((folder as NSString).appendingPathComponent("codeisland-approvals.json"), [
+                ("PermissionRequest", 86400),
+            ]),
+        ]
+    }
+
+    @discardableResult
+    static func installKiroGlobalHooks(kiroRoot: String, fm: FileManager) -> Bool {
+        let folder = (kiroRoot as NSString).appendingPathComponent("hooks")
+        if !fm.fileExists(atPath: folder) {
+            try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        let command = kiroHookCommand(source: "kiro")
+        var ok = true
+        for file in kiroGlobalHookFiles(kiroRoot: kiroRoot) where !writeKiroHookList(
+            at: file.path, events: file.events, command: command, ownFile: true, fm: fm
+        ) {
+            ok = false
+        }
+        return ok
+    }
+
+    static func isKiroGlobalHooksInstalled(kiroRoot: String, fm: FileManager) -> Bool {
+        kiroGlobalHookFiles(kiroRoot: kiroRoot).allSatisfy { file in
+            guard let document = parseJSONFile(at: file.path, fm: fm),
+                  (document["version"] as? String) == "v1",
+                  let list = document["hooks"] as? [Any] else { return false }
+            return kiroHookList(list, holdsOursFor: file.events.map { $0.0 })
+        }
+    }
+
+    /// Takes CodeIsland's hooks out of its files in V3's folder. The files
+    /// stay, with anything else in them: an empty list is a valid file.
+    static func uninstallKiroGlobalHooks(kiroRoot: String, fm: FileManager) {
+        for file in kiroGlobalHookFiles(kiroRoot: kiroRoot) {
+            removeKiroHooks(at: file.path, keepingAnEmptyList: true, fm: fm)
+        }
+    }
+
+    /// The agent file once V3 has rewritten its hooks as a list
+    /// (kiro.dev/docs/cli/v3/upgrade-agent.md: every V3 launch does so,
+    /// keeping V2's camelCase events as trigger aliases): a missing one of
+    /// CodeIsland's goes back in as a list entry under that same trigger,
+    /// and the object V2 wrote is never put back over the list.
+    private static func installKiroAgentHookList(cli: CLIConfig, fm: FileManager) -> Bool {
+        writeKiroHookList(
+            at: cli.fullPath,
+            events: cli.events.map { ($0.0, $0.1) },
+            command: kiroHookCommand(source: cli.bridgeSourceOverride ?? cli.source),
+            ownFile: false,
+            fm: fm
+        )
+    }
+
+    private static func kiroHookCommand(source: String) -> String {
+        let quotedBridge = bridgeCommand.contains(" ") ? "\"\(bridgeCommand)\"" : bridgeCommand
+        return "\(quotedBridge) --source \(source)"
+    }
+
+    /// A hook as Kiro lists it. No matcher: every event, every tool.
+    private static func kiroHookDefinition(trigger: String, timeout: Int, command: String) -> [String: Any] {
+        [
+            "name": "CodeIsland \(trigger)",
+            "trigger": trigger,
+            "action": ["type": "command", "command": command] as [String: Any],
+            "timeout": timeout,
+        ]
+    }
+
+    private static func isOurKiroHook(_ element: Any) -> Bool {
+        guard let hook = element as? [String: Any] else { return false }
+        if let command = (hook["action"] as? [String: Any])?["command"] as? String {
+            return HookId.isOurs(command)
+        }
+        return (hook["command"] as? String).map(HookId.isOurs) ?? false
+    }
+
+    /// A trigger as Kiro matches it: in either case, and V2's agentSpawn
+    /// standing for SessionStart.
+    private static func kiroTriggerKey(_ trigger: String) -> String {
+        let key = trigger.lowercased()
+        return key == "agentspawn" ? "sessionstart" : key
+    }
+
+    private static func kiroHookList(_ list: [Any], holdsOursFor triggers: [String]) -> Bool {
+        triggers.allSatisfy { trigger in
+            list.contains { element in
+                guard isOurKiroHook(element),
+                      let listed = (element as? [String: Any])?["trigger"] as? String else { return false }
+                return kiroTriggerKey(listed) == kiroTriggerKey(trigger)
+            }
+        }
+    }
+
+    /// Puts CodeIsland's hooks for `events` at the end of a Kiro file's
+    /// `hooks` list, and leaves the user's hooks and the rest of the text as
+    /// they are. `ownFile`: one of CodeIsland's files in V3's folder, made
+    /// when missing and given the schema's `version` when it has none, its
+    /// hooks of CodeIsland's written afresh. In an agent file V3 has listed,
+    /// those are V3's conversion of CodeIsland's own, kept as V3 wrote them
+    /// (`install()` runs at every launch): only an event none of them holds
+    /// gets one. A file that doesn't parse, or whose `hooks` is something
+    /// else than a list, is left alone (#89).
+    private static func writeKiroHookList(
+        at path: String,
+        events: [(String, Int)],
+        command: String,
+        ownFile: Bool,
+        fm: FileManager
+    ) -> Bool {
+        let originalText: String?
+        if fm.fileExists(atPath: path) {
+            guard let data = fm.contents(atPath: path), let existing = String(data: data, encoding: .utf8) else {
+                return false
+            }
+            originalText = existing
+        } else {
+            originalText = nil
+        }
+        var text = originalText ?? ""
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard ownFile else { return false }
+            text = "{}\n"
+        }
+        guard let document = parseJSONString(text),
+              document["hooks"] == nil || document["hooks"] is [Any] else { return false }
+        if ownFile {
+            if let version = document["version"] {
+                guard (version as? String) == "v1" else { return false }
+            } else {
+                guard let withVersion = JSONMinimalEditor.setTopLevelValue(in: text, key: "version", value: "v1") else { return false }
+                text = withVersion
+            }
+        }
+        var list = document["hooks"] as? [Any] ?? []
+        var missing = events
+        if ownFile {
+            list.removeAll(where: isOurKiroHook)
+        } else {
+            missing.removeAll { kiroHookList(list, holdsOursFor: [$0.0]) }
+            if missing.isEmpty { return true }
+        }
+        list += missing.map { kiroHookDefinition(trigger: $0.0, timeout: $0.1, command: command) }
+        guard let merged = JSONMinimalEditor.setTopLevelValue(in: text, key: "hooks", value: list) else { return false }
+        if let originalText, isSameJSONDocument(originalText, merged) { return true }
+        return ConfigPathIdentity.write(Data(merged.utf8), to: path, fileManager: fm)
+    }
+
+    /// Takes CodeIsland's hooks out of a Kiro file's `hooks` list. An agent
+    /// file loses the key when nothing else is left in it, as with V2's
+    /// object; a file of V3's folder keeps the list, which it must have.
+    private static func removeKiroHooks(at path: String, keepingAnEmptyList: Bool, fm: FileManager) {
+        guard let text = fm.contents(atPath: path).flatMap({ String(data: $0, encoding: .utf8) }),
+              var list = parseJSONString(text)?["hooks"] as? [Any] else { return }
+        let count = list.count
+        list.removeAll(where: isOurKiroHook)
+        guard list.count != count else { return }
+        let merged = list.isEmpty && !keepingAnEmptyList
+            ? JSONMinimalEditor.deleteTopLevelKey(in: text, key: "hooks")
+            : JSONMinimalEditor.setTopLevelValue(in: text, key: "hooks", value: list)
+        if let merged {
+            ConfigPathIdentity.write(Data(merged.utf8), to: path, fileManager: fm)
         }
     }
 
@@ -3467,6 +3695,12 @@ struct ConfigInstaller {
         if cli.format == .minimaxPlugin {
             return isMinimaxPluginInstalled(cli: cli, fm: fm)
         }
+        if cli.format == .kiroAgent {
+            if cli.source == "kiro", !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot(for: cli), fm: fm) { return false }
+            if let list = parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] as? [Any] {
+                return kiroHookList(list, holdsOursFor: cli.events.map { $0.0 })
+            }
+        }
 
         guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
               let hooks = root[cli.configKey] as? [String: Any] else { return false }
@@ -3516,6 +3750,11 @@ struct ConfigInstaller {
     private static func shouldPreservePartialHooks(for cli: CLIConfig, fm: FileManager) -> Bool {
         // Kimi stores hooks in TOML with its own all-or-nothing detection.
         if cli.format == .kimi { return false }
+        // A Kiro agent V3 has made a list: kept as the user left it while any
+        // of ours is still in it.
+        if cli.format == .kiroAgent, let list = parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] as? [Any] {
+            return list.contains(where: isOurKiroHook)
+        }
         // The MiniMax plugin pack is generated whole and holds nothing but
         // ours, so any drift is repaired rather than taken as a user's edit.
         if cli.format == .minimaxPlugin { return false }

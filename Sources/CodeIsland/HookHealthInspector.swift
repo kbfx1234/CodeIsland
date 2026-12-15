@@ -300,6 +300,10 @@ enum HookHealthInspector {
                   ConfigInstaller.hookIntent(for: cli.source, defaults: defaults) != .uninstalled
             else { continue }
             candidates.append((cli.name, cli.fullPath))
+            if cli.source == "kiro" {
+                candidates += ConfigInstaller.kiroGlobalHookFiles(kiroRoot: ConfigInstaller.kiroRoot(for: cli))
+                    .map { (cli.name, $0.path) }
+            }
         }
         for extra in ConfigInstaller.extraConfigDirCLIs() where isJSONBackedFormat(extra.format) {
             guard ConfigInstaller.hookIntent(for: extra.source, defaults: defaults) != .uninstalled else { continue }
@@ -378,11 +382,23 @@ enum HookHealthInspector {
                   ConfigInstaller.hookIntent(for: cli.source, defaults: defaults) != .uninstalled
             else { continue }
 
+            var configPaths = [cli.fullPath]
             var hasIssue = false
-            if isJSONBackedFormat(cli.format),
-               let root = ConfigInstaller.parseJSONConfig(at: cli.fullPath, fm: fm),
-               let hooks = root[cli.configKey] as? [String: Any] {
-                let commands = extractOurHookCommands(from: hooks)
+            if cli.source == "kiro" {
+                let kiroRoot = ConfigInstaller.kiroRoot(for: cli)
+                configPaths += ConfigInstaller.kiroGlobalHookFiles(kiroRoot: kiroRoot).map(\.path)
+                hasIssue = !ConfigInstaller.isKiroGlobalHooksInstalled(kiroRoot: kiroRoot, fm: fm)
+            }
+            for path in configPaths where isJSONBackedFormat(cli.format) && !hasIssue {
+                let hooks = ConfigInstaller.parseJSONConfig(at: path, fm: fm)?[cli.configKey]
+                let commands: [String]
+                if let grouped = hooks as? [String: Any] {
+                    commands = extractOurHookCommands(from: grouped)
+                } else if cli.format == .kiroAgent, let listed = hooks as? [[String: Any]] {
+                    commands = listed.flatMap(commandsInEntry).filter(isOurCommand)
+                } else {
+                    continue
+                }
                 if commands.contains(where: { !commandExecutableExists($0, fm: fm) }) {
                     hasIssue = true
                 }
@@ -391,7 +407,9 @@ enum HookHealthInspector {
             if !hasIssue && !ConfigInstaller.isInstalled(source: cli.source) {
                 // Respect intentionally partial user-pruned JSON hooks (#182)
                 let preserved: Bool
-                if isJSONBackedFormat(cli.format),
+                if cli.source == "kiro" {
+                    preserved = ConfigInstaller.hookConfigurationHealth(source: cli.source, installed: false) == .partial
+                } else if isJSONBackedFormat(cli.format),
                    let root = ConfigInstaller.parseJSONConfig(at: cli.fullPath, fm: fm),
                    let hooks = root[cli.configKey] as? [String: Any] {
                     preserved = ConfigInstaller.shouldPreservePartialHooks(hooks: hooks, events: cli.events)
@@ -406,7 +424,7 @@ enum HookHealthInspector {
             if hasIssue {
                 problemNames.append(cli.name)
                 problemSources.append(cli.source)
-                problemPaths.append(cli.fullPath)
+                problemPaths.append(contentsOf: configPaths)
             }
         }
 
@@ -572,6 +590,8 @@ enum HookHealthInspector {
         var result: [String] = []
         if let cmd = entry["command"] as? String { result.append(cmd) }
         if let bash = entry["bash"] as? String { result.append(bash) }
+        if let action = entry["action"] as? [String: Any],
+           let cmd = action["command"] as? String { result.append(cmd) }
         if let nested = entry["hooks"] as? [[String: Any]] {
             for item in nested {
                 if let cmd = item["command"] as? String { result.append(cmd) }
