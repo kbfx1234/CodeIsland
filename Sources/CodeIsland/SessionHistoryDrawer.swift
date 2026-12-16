@@ -129,17 +129,11 @@ struct SessionHistoryDrawerView: View {
 
     let session: SessionSnapshot
     let fontSize: CGFloat
+    let selectedTab: Tab
+    let onSelectTab: (Tab) -> Void
     @ObservedObject private var l10n = L10n.shared
-    @State private var selectedTab: Tab
     @State private var loadedTranscriptMessages: [ChatMessage] = []
     @State private var copiedMessageId: UUID?
-
-    init(session: SessionSnapshot, fontSize: CGFloat) {
-        self.session = session
-        self.fontSize = fontSize
-        let initialTab: Tab = !session.toolHistory.isEmpty ? .tools : .replies
-        _selectedTab = State(initialValue: initialTab)
-    }
 
     private var messages: [ChatMessage] {
         SessionHistoryMessages.resolve(
@@ -236,7 +230,7 @@ struct SessionHistoryDrawerView: View {
         let active = selectedTab == tab
         return Button {
             withAnimation(NotchAnimation.micro) {
-                selectedTab = tab
+                onSelectTab(tab)
             }
         } label: {
             HStack(spacing: 4) {

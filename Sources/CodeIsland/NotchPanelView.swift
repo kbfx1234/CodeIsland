@@ -3384,6 +3384,8 @@ private struct SessionListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Natural height of the session cards, scrolling or not.
     @State private var contentHeight: CGFloat = 0
+    /// Keep open drawers and their tabs when the cards move into or out of the scroll view.
+    @State private var historyTabs: [String: SessionHistoryDrawerView.Tab] = [:]
     /// The order on screen is held while the pointer is over the list.
     @State private var orderFreeze = SessionOrderFreeze()
     @State private var thawTask: Task<Void, Never>?
@@ -3507,6 +3509,10 @@ private struct SessionListView: View {
                             appState: appState,
                             sessionId: sessionId,
                             session: session,
+                            historyTab: Binding(
+                                get: { historyTabs[sessionId] },
+                                set: { historyTabs[sessionId] = $0 }
+                            ),
                             isCompletion: onlySessionId != nil,
                             density: density,
                             compactProjectWidth: compactColumns.project,
@@ -3578,6 +3584,9 @@ private struct SessionListView: View {
             if onlySessionId == nil {
                 SessionListFooter(appState: appState, showUsageStats: showUsageStats, showClaudeQuota: showClaudeQuota)
             }
+        }
+        .onChange(of: Set(appState.sessions.keys)) { _, sessionIDs in
+            historyTabs = historyTabs.filter { sessionIDs.contains($0.key) }
         }
     }
 }
@@ -4910,6 +4919,7 @@ private struct SessionCard: View {
     var appState: AppState
     let sessionId: String
     let session: SessionSnapshot
+    @Binding var historyTab: SessionHistoryDrawerView.Tab?
     var isCompletion: Bool = false
     var density: SessionListDensity = .comfortable
     /// Compact rows: column widths every row shares, so the words line up.
@@ -4921,7 +4931,6 @@ private struct SessionCard: View {
     @State private var failureShakeOffset: CGFloat = 0
     @State private var jumpValidationTask: Task<Void, Never>?
     @State private var showApprovalDetails = false
-    @State private var showHistoryDrawer = false
     @State private var isCardDropTargeted = false
     @AppStorage(SettingsKey.contentFontSize) private var contentFontSize = SettingsDefaults.contentFontSize
     @AppStorage(SettingsKey.aiMessageLines) private var aiMessageLines = SettingsDefaults.aiMessageLines
@@ -4957,6 +4966,7 @@ private struct SessionCard: View {
     private var isCompactRow: Bool { density == .compact && !isCompletion }
     private var chipFontSize: CGFloat { SessionStatusChip.fontSize(content: fontSize) }
     private var buttonFontSize: CGFloat { max(10, fontSize) }
+    private var showHistoryDrawer: Bool { historyTab != nil }
     private var hasInspectableHistory: Bool {
         !session.toolHistory.isEmpty
             || !session.messageHistory.isEmpty
@@ -5037,11 +5047,7 @@ private struct SessionCard: View {
                 }
             }
             if !isCompletion, hasInspectableHistory {
-                Button {
-                    withAnimation(NotchAnimation.micro) {
-                        showHistoryDrawer.toggle()
-                    }
-                } label: {
+                Button(action: toggleHistoryDrawer) {
                     Label(
                         L10n.shared[showHistoryDrawer ? "history_drawer_hide" : "history_drawer_show"],
                         systemImage: "clock.arrow.circlepath"
@@ -5116,11 +5122,7 @@ private struct SessionCard: View {
                     .fixedSize(horizontal: false, vertical: isCompletion)
                 }
 
-                if showHistoryDrawer && !isCompletion {
-                    SessionHistoryDrawerView(session: session, fontSize: fontSize)
-                        .padding(.top, 2)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                historyDrawer
             }
         }
         .padding(.leading, 14)
@@ -5514,11 +5516,7 @@ private struct SessionCard: View {
                 .padding(.bottom, 8)
             }
 
-            if showHistoryDrawer && !isCompletion {
-                SessionHistoryDrawerView(session: session, fontSize: fontSize)
-                    .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            historyDrawer
         }
         .padding(.horizontal, 10)
         .background(cardBackground(
@@ -5600,6 +5598,23 @@ private struct SessionCard: View {
 
     // MARK: Shared
 
+    @ViewBuilder
+    private var historyDrawer: some View {
+        if let historyTab, !isCompletion {
+            SessionHistoryDrawerView(session: session, fontSize: fontSize, selectedTab: historyTab) {
+                self.historyTab = $0
+            }
+            .padding(isCompactRow ? .bottom : .top, isCompactRow ? 8 : 2)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    private func toggleHistoryDrawer() {
+        withAnimation(NotchAnimation.micro) {
+            historyTab = showHistoryDrawer ? nil : (session.toolHistory.isEmpty ? .replies : .tools)
+        }
+    }
+
     /// Lightweight inline trigger to expand/collapse the tool timeline & full
     /// Markdown reply history drawer directly inside this session card.
     private var historyDrawerToggleButton: some View {
@@ -5607,11 +5622,7 @@ private struct SessionCard: View {
         let tint: Color = hasToolFailures
             ? Color(red: 1.0, green: 0.45, blue: 0.45)
             : (showHistoryDrawer ? Color.white.opacity(0.92) : Color.white.opacity(hovering ? 0.72 : 0.46))
-        return Button {
-            withAnimation(NotchAnimation.micro) {
-                showHistoryDrawer.toggle()
-            }
-        } label: {
+        return Button(action: toggleHistoryDrawer) {
             HStack(spacing: 3) {
                 if toolCount > 0 {
                     Image(systemName: hasToolFailures ? "exclamationmark.circle.fill" : "wrench.and.screwdriver")
