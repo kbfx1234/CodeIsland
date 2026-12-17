@@ -111,11 +111,11 @@ struct PanelScreenHopMotion {
 }
 
 enum PanelHeightMetrics {
-    /// The "unlimited" setting is a list policy, not a request for a
-    /// screen-sized window when only a few cards exist.
+    /// The list limit controls when scrolling begins. It should not reserve
+    /// room for cards that do not exist yet.
     static func windowSessionBudget(configuredMaxVisible: Int, sessionCount: Int) -> Int {
-        guard configuredMaxVisible >= 99 else { return configuredMaxVisible }
-        return max(SettingsDefaults.maxVisibleSessions, sessionCount)
+        let configured = max(2, configuredMaxVisible)
+        return min(configured, max(2, sessionCount))
     }
 
     /// Window height the panel asks for before clamping to the screen: room
