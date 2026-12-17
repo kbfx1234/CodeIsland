@@ -213,6 +213,12 @@ final class MarkdownReplyViewTests: XCTestCase {
         XCTAssertEqual(PanelHeightMetrics.desiredHeight(maxVisibleSessions: 0), 300, "never below the 300pt floor")
     }
 
+    func testUnlimitedWindowBudgetDoesNotUseAFullScreenHeightForAFewSessions() {
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 99, sessionCount: 2), 5)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 99, sessionCount: 8), 8)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 5, sessionCount: 2), 5)
+    }
+
     func testHugeCodeIsCutToBoundLayoutCost() {
         let total = MarkdownCodeLayout.renderedLines + 25
         let layout = MarkdownCodeLayout(code: (1...total).map(String.init).joined(separator: "\n"))
