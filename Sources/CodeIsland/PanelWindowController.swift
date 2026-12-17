@@ -111,6 +111,11 @@ struct PanelScreenHopMotion {
 }
 
 enum PanelHeightMetrics {
+    /// Extra window room reserved while the unified quota detail drawer is
+    /// expanded below the session list, so a 1–2 session window still fits
+    /// both the active card(s) and the multi-provider breakdown.
+    static let quotaDetailExtraHeight: CGFloat = 320
+
     /// The list limit controls when scrolling begins. It should not reserve
     /// room for cards that do not exist yet.
     static func windowSessionBudget(configuredMaxVisible: Int, sessionCount: Int) -> Int {
@@ -121,9 +126,10 @@ enum PanelHeightMetrics {
     /// Window height the panel asks for before clamping to the screen: room
     /// for `maxVisibleSessions` cards plus the notch bar. Shared with the
     /// completion card, whose reply area has to fit inside the same window.
-    static func desiredHeight(maxVisibleSessions: Int) -> CGFloat {
+    static func desiredHeight(maxVisibleSessions: Int, quotaDetailExpanded: Bool = false) -> CGFloat {
         let sessions = CGFloat(max(2, maxVisibleSessions))
-        return max(300, sessions * 90 + 60)
+        let base = max(300, sessions * 90 + 60)
+        return quotaDetailExpanded ? base + quotaDetailExtraHeight : base
     }
 }
 
@@ -216,7 +222,8 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             maxVisibleSessions: PanelHeightMetrics.windowSessionBudget(
                 configuredMaxVisible: configuredMaxVisible,
                 sessionCount: appState.sessions.count
-            )
+            ),
+            quotaDetailExpanded: appState.showQuotaDetailPanel
         )
         // Clamp to the screen's usable height. A borderless, non-opaque panel with a
         // very tall backing store (e.g. maxVisibleSessions=99 → 8970pt, ~18k px tall on
@@ -279,6 +286,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         withObservationTracking {
             _ = appState.sessions
             _ = appState.surface
+            _ = appState.showQuotaDetailPanel
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

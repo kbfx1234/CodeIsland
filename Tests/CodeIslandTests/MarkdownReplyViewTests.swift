@@ -211,6 +211,11 @@ final class MarkdownReplyViewTests: XCTestCase {
         XCTAssertEqual(PanelHeightMetrics.desiredHeight(maxVisibleSessions: 5), 510)
         XCTAssertEqual(PanelHeightMetrics.desiredHeight(maxVisibleSessions: 3), 330)
         XCTAssertEqual(PanelHeightMetrics.desiredHeight(maxVisibleSessions: 0), 300, "never below the 300pt floor")
+        XCTAssertEqual(
+            PanelHeightMetrics.desiredHeight(maxVisibleSessions: 2, quotaDetailExpanded: true),
+            300 + PanelHeightMetrics.quotaDetailExtraHeight,
+            "expanding the quota detail drawer adds room for the breakdown"
+        )
     }
 
     func testUnlimitedWindowBudgetDoesNotUseAFullScreenHeightForAFewSessions() {

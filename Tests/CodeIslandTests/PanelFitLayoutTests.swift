@@ -58,6 +58,48 @@ final class PanelFitLayoutTests: XCTestCase {
         ))
     }
 
+    func testAvailableHeightSubtractsChromeAndBottomMargin() {
+        XCTAssertEqual(
+            SessionListMetrics.availableHeight(windowHeight: 0, notchHeight: 32, isFloatingPill: false),
+            0
+        )
+        XCTAssertEqual(
+            SessionListMetrics.availableHeight(windowHeight: 510, notchHeight: 32, isFloatingPill: false),
+            510 - 32.5 - SessionListMetrics.windowBottomMargin
+        )
+        XCTAssertEqual(
+            SessionListMetrics.availableHeight(windowHeight: 510, notchHeight: 32, isFloatingPill: true),
+            510 - 37.5 - SessionListMetrics.windowBottomMargin
+        )
+    }
+
+    func testSingleSessionPanelHugsItsContentInsteadOfFillingWindow() throws {
+        // A GeometryReader around the session list used to stretch the black
+        // island all the way to the bottom of the panel window, leaving a big
+        // empty black block underneath the quota footer when only one card is shown.
+        let state = AppState()
+        var usage = ClaudeUsageTotals()
+        usage.outputTokens = 96_000
+        state.claudeUsage = ClaudeUsageScanner.Snapshot(last5h: usage, today: usage, hourlyOutputTokens: [1, 2, 3], scannedAt: Date())
+        var s = SessionSnapshot(startTime: Date().addingTimeInterval(-600))
+        s.source = "codex"
+        s.cwd = "/Users/dev/code/JIRA-system"
+        s.status = .running
+        s.lastUserPrompt = "Check token panel layout"
+        state.sessions = ["s0": s]
+        state.activeSessionId = "s0"
+        state.refreshDerivedState()
+        state.surface = .sessionList
+
+        let panel = try PanelHost(state, notchHeight: 32)
+        defer { panel.close() }
+        panel.settle()
+        // PanelHost uses a 510pt window; a single compact session + quota footer
+        // is ~180–220pt tall, so the backdrop gap underneath must be large.
+        let gap = try panel.gapUnderPanel()
+        XCTAssertGreaterThan(gap, 200, "single-session panel stretched to fill window (gap=\(gap)pt)")
+    }
+
     func testFewTallSessionsStayInsideTheWindow() throws {
         // Four sessions — under the five the window is sized for — but with
         // a task list, an approval row and a recap they ran ~150pt past the
