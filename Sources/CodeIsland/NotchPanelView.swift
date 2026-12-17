@@ -437,57 +437,63 @@ struct NotchPanelView: View {
                         SessionListView(appState: appState, onlySessionId: appState.justCompletedSessionId)
                             .transition(.blurFade.combined(with: .move(edge: .top)))
                     case .sessionList:
-                        VStack(spacing: 0) {
-                            // Only what is still removable as it was when the
-                            // button was clicked: the count follows, and the
-                            // banner goes once nothing is left to remove.
-                            let pending = appState.pendingIdleSessionRemoval
-                            let activeQuotaAlert = appState.quotaAlerts.activeAlert
-                            if let pending {
-                                IdleSessionRemovalBanner(
-                                    count: pending.cardCount,
-                                    onCancel: appState.cancelIdleSessionRemoval,
-                                    onRemove: appState.confirmIdleSessionRemoval
-                                )
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { removalBannerHeight = $0 }
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                            if let activeQuotaAlert {
-                                QuotaThresholdAlertBanner(
-                                    alert: activeQuotaAlert,
-                                    onInspect: {
-                                        withAnimation(NotchAnimation.micro) {
-                                            appState.showQuotaDetailPanel = true
-                                            appState.quotaAlerts.dismiss()
+                        // The panel window is clamped to the screen. Pass its
+                        // actual height to the list so a large or unlimited
+                        // session budget cannot push the footer below it.
+                        GeometryReader { proxy in
+                            VStack(spacing: 0) {
+                                // Only what is still removable as it was when the
+                                // button was clicked: the count follows, and the
+                                // banner goes once nothing is left to remove.
+                                let pending = appState.pendingIdleSessionRemoval
+                                let activeQuotaAlert = appState.quotaAlerts.activeAlert
+                                if let pending {
+                                    IdleSessionRemovalBanner(
+                                        count: pending.cardCount,
+                                        onCancel: appState.cancelIdleSessionRemoval,
+                                        onRemove: appState.confirmIdleSessionRemoval
+                                    )
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { removalBannerHeight = $0 }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                                if let activeQuotaAlert {
+                                    QuotaThresholdAlertBanner(
+                                        alert: activeQuotaAlert,
+                                        onInspect: {
+                                            withAnimation(NotchAnimation.micro) {
+                                                appState.showQuotaDetailPanel = true
+                                                appState.quotaAlerts.dismiss()
+                                            }
+                                        },
+                                        onDismiss: {
+                                            withAnimation(NotchAnimation.micro) {
+                                                appState.quotaAlerts.dismiss()
+                                            }
                                         }
-                                    },
-                                    onDismiss: {
-                                        withAnimation(NotchAnimation.micro) {
-                                            appState.quotaAlerts.dismiss()
-                                        }
-                                    }
+                                    )
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quotaAlertBannerHeight = $0 }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                                let dropText: String? = appState.dropFeedbackMessage
+                                    ?? (appState.isDraggingFileOverIsland ? L10n.shared["drop_hint_banner"] : nil)
+                                if let dropText {
+                                    NotchDropBanner(
+                                        text: dropText,
+                                        isFeedback: appState.dropFeedbackMessage != nil
+                                    )
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dropBannerHeight = $0 }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                                let topBannerReserve = (pending == nil ? 0 : removalBannerHeight)
+                                    + (activeQuotaAlert == nil ? 0 : quotaAlertBannerHeight)
+                                    + (dropText == nil ? 0 : dropBannerHeight)
+                                SessionListView(
+                                    appState: appState,
+                                    onlySessionId: nil,
+                                    reservedHeight: topBannerReserve,
+                                    availableHeight: proxy.size.height
                                 )
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { quotaAlertBannerHeight = $0 }
-                                .transition(.opacity.combined(with: .move(edge: .top)))
                             }
-                            let dropText: String? = appState.dropFeedbackMessage
-                                ?? (appState.isDraggingFileOverIsland ? L10n.shared["drop_hint_banner"] : nil)
-                            if let dropText {
-                                NotchDropBanner(
-                                    text: dropText,
-                                    isFeedback: appState.dropFeedbackMessage != nil
-                                )
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dropBannerHeight = $0 }
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                            let topBannerReserve = (pending == nil ? 0 : removalBannerHeight)
-                                + (activeQuotaAlert == nil ? 0 : quotaAlertBannerHeight)
-                                + (dropText == nil ? 0 : dropBannerHeight)
-                            SessionListView(
-                                appState: appState,
-                                onlySessionId: nil,
-                                reservedHeight: topBannerReserve
-                            )
                         }
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.pendingIdleSessionRemoval != nil)
                         .animation(reduceMotion ? nil : NotchAnimation.micro, value: appState.quotaAlerts.activeAlert?.id)
@@ -3355,10 +3361,17 @@ enum SessionListMetrics {
         sessionCount: Int,
         contentHeight: CGFloat,
         maxVisibleSessions: Int,
-        density: SessionListDensity = .comfortable
+        density: SessionListDensity = .comfortable,
+        availableHeight: CGFloat = 0,
+        footerHeight: CGFloat = 0,
+        reservedHeight: CGFloat = 0
     ) -> Bool {
         guard !isCompletionCard else { return false }
-        let tooTall = contentHeight > scrollHeight(maxVisibleSessions: maxVisibleSessions) + 0.5
+        let configuredHeight = scrollHeight(maxVisibleSessions: maxVisibleSessions) - reservedHeight
+        let windowHeight = availableHeight > 0
+            ? min(configuredHeight, max(0, availableHeight - footerHeight - reservedHeight))
+            : configuredHeight
+        let tooTall = contentHeight > windowHeight + 0.5
         switch density {
         case .comfortable: return sessionCount > maxVisibleSessions || tooTall
         case .compact: return tooTall
@@ -3384,11 +3397,17 @@ private struct SessionListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Natural height of the session cards, scrolling or not.
     @State private var contentHeight: CGFloat = 0
+    /// The footer stays below the scrolling cards, so its measured height is
+    /// part of the room the list can use.
+    @State private var footerHeight: CGFloat = 0
     /// Keep open drawers and their tabs when the cards move into or out of the scroll view.
     @State private var historyTabs: [String: SessionHistoryDrawerView.Tab] = [:]
     /// The order on screen is held while the pointer is over the list.
     @State private var orderFreeze = SessionOrderFreeze()
     @State private var thawTask: Task<Void, Never>?
+    /// Height available to this list and its footer inside the fixed panel
+    /// window. Zero keeps standalone callers on the configured budget.
+    var availableHeight: CGFloat = 0
 
     private var density: SessionListDensity {
         // The completion card is one full card whatever the setting.
@@ -3461,10 +3480,17 @@ private struct SessionListView: View {
         let needsScroll = SessionListMetrics.needsScroll(
             isCompletionCard: onlySessionId != nil,
             sessionCount: totalSessionCount,
-            contentHeight: contentHeight + reservedHeight,
+            contentHeight: contentHeight,
             maxVisibleSessions: maxVisibleSessions,
-            density: density
+            density: density,
+            availableHeight: availableHeight,
+            footerHeight: footerHeight,
+            reservedHeight: reservedHeight
         )
+        let configuredScrollHeight = SessionListMetrics.scrollHeight(maxVisibleSessions: maxVisibleSessions) - reservedHeight
+        let scrollHeight = availableHeight > 0
+            ? min(configuredScrollHeight, max(0, availableHeight - footerHeight - reservedHeight))
+            : configuredScrollHeight
         // Compact rows share their column widths so the status words line up.
         let fontSize = CGFloat(contentFontSize)
         let compactColumns: (project: CGFloat, status: CGFloat) = density == .compact
@@ -3565,7 +3591,7 @@ private struct SessionListView: View {
 
         VStack(spacing: 0) {
             if needsScroll {
-                ThinScrollView(maxHeight: SessionListMetrics.scrollHeight(maxVisibleSessions: maxVisibleSessions) - reservedHeight) {
+                ThinScrollView(maxHeight: scrollHeight) {
                     content
                 }
                 .clipShape(
@@ -3583,6 +3609,7 @@ private struct SessionListView: View {
             // the finished session.
             if onlySessionId == nil {
                 SessionListFooter(appState: appState, showUsageStats: showUsageStats, showClaudeQuota: showClaudeQuota)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
             }
         }
         .onChange(of: Set(appState.sessions.keys)) { _, sessionIDs in

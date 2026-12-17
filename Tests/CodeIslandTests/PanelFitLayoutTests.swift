@@ -36,6 +36,28 @@ final class PanelFitLayoutTests: XCTestCase {
         XCTAssertFalse(SessionListMetrics.needsScroll(isCompletionCard: true, sessionCount: 6, contentHeight: 900, maxVisibleSessions: 5))
     }
 
+    func testListScrollsWhenTheWindowIsShorterThanTheConfiguredLimit() {
+        // "Unlimited" still has to scroll on a screen whose visible area is
+        // shorter than the configured 99-session budget, leaving the footer
+        // reachable below the cards.
+        XCTAssertTrue(SessionListMetrics.needsScroll(
+            isCompletionCard: false,
+            sessionCount: 12,
+            contentHeight: 700,
+            maxVisibleSessions: 99,
+            availableHeight: 680,
+            footerHeight: 42
+        ))
+        XCTAssertFalse(SessionListMetrics.needsScroll(
+            isCompletionCard: false,
+            sessionCount: 4,
+            contentHeight: 300,
+            maxVisibleSessions: 99,
+            availableHeight: 680,
+            footerHeight: 42
+        ))
+    }
+
     func testFewTallSessionsStayInsideTheWindow() throws {
         // Four sessions — under the five the window is sized for — but with
         // a task list, an approval row and a recap they ran ~150pt past the
