@@ -214,9 +214,11 @@ final class MarkdownReplyViewTests: XCTestCase {
     }
 
     func testUnlimitedWindowBudgetDoesNotUseAFullScreenHeightForAFewSessions() {
-        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 99, sessionCount: 2), 5)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 99, sessionCount: 2), 2)
         XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 99, sessionCount: 8), 8)
-        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 5, sessionCount: 2), 5)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 10, sessionCount: 4), 4)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 5, sessionCount: 8), 5)
+        XCTAssertEqual(PanelHeightMetrics.windowSessionBudget(configuredMaxVisible: 0, sessionCount: 1), 2)
     }
 
     func testHugeCodeIsCutToBoundLayoutCost() {
