@@ -27,23 +27,44 @@ public enum KiroHookPayload {
         return EventNormalizer.normalize(event) == event
     }
 
-    /// The answer as Kiro CLI reads it: `{"hookSpecificOutput": {"decision":
-    /// {"behavior": "allow" | "deny", "message"?}}}`, nothing more
-    /// (kiro.dev/docs/hooks/types.md, Permission Request: any other
-    /// `hookSpecificOutput` is no decision and leaves Kiro's own prompt up).
-    /// Anything that is not an allow or a deny, the island's `{}` among
-    /// them, goes through as it is: no decision.
-    public static func permissionAnswer(_ response: Data) -> Data {
-        guard let json = try? JSONSerialization.jsonObject(with: response) as? [String: Any],
-              let output = json["hookSpecificOutput"] as? [String: Any],
-              let decision = output["decision"] as? [String: Any],
-              let behavior = decision["behavior"] as? String,
-              behavior == "allow" || behavior == "deny" else { return response }
-        var kiroDecision: [String: Any] = ["behavior": behavior]
-        if behavior == "deny", let message = decision["message"] as? String, !message.isEmpty {
-            kiroDecision["message"] = message
+    public static func isPermissionRequest(source: String?, eventName: String) -> Bool {
+        SessionSnapshot.normalizedSupportedSource(source) == "kiro"
+            && EventNormalizer.normalize(eventName) == "PermissionRequest"
+    }
+
+    /// A request mirrored from Kiro's terminal. The hook finishes without a
+    /// decision so Kiro can present its own approval prompt.
+    public struct NativeApproval: Equatable, Sendable {
+        public let tool: String?
+        public let toolUseID: String?
+        public let parameters: String?
+
+        init(event: HookEvent) {
+            tool = event.toolName
+            toolUseID = event.toolUseId
+            parameters = Self.formattedParameters(event.toolInput)
         }
-        let answer: [String: Any] = ["hookSpecificOutput": ["decision": kiroDecision]]
-        return (try? JSONSerialization.data(withJSONObject: answer, options: [.sortedKeys])) ?? response
+
+        func matches(_ event: HookEvent) -> Bool {
+            if let toolUseID, let eventID = event.toolUseId { return toolUseID == eventID }
+            guard let tool, event.toolName == tool else { return false }
+            if let parameters, let finished = Self.formattedParameters(event.toolInput) {
+                return parameters == finished
+            }
+            return true
+        }
+
+        private static func formattedParameters(_ input: [String: Any]?) -> String? {
+            guard let input, !input.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+}
+
+extension HookEvent {
+    public var isKiroPermissionRequest: Bool {
+        KiroHookPayload.isPermissionRequest(source: rawJSON["_source"] as? String, eventName: eventName)
     }
 }

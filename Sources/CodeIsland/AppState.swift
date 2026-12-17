@@ -2233,7 +2233,7 @@ final class AppState {
         // calls and SubagentStop kept arriving while the main thread's question
         // was on screen and denied it ("Permission denied by hook").
         if wasWaiting {
-            let keepWaiting: Set<String> = ["Notification", "SessionStart", "SessionEnd", "PreCompact"]
+            let keepWaiting: Set<String> = ["Notification", "SessionStart", "SessionEnd", "PreCompact", "PermissionRequest"]
             if !keepWaiting.contains(normalizedEventName) {
                 drainQuestions(
                     forSession: sessionId,
@@ -2243,6 +2243,7 @@ final class AppState {
                 let stillHasPermission = permissionQueue.contains { $0.event.sessionId == sessionId }
                 let stillHasQuestion = questionQueue.contains { $0.event.sessionId == sessionId }
                 if !stillHasPermission && !stillHasQuestion,
+                   sessions[sessionId]?.kiroPendingApprovals.isEmpty != false,
                    sessions[sessionId]?.status == .waitingApproval
                     || sessions[sessionId]?.status == .waitingQuestion {
                     sessions[sessionId]?.status = (normalizedEventName == "Stop") ? .idle : .processing
@@ -2320,12 +2321,19 @@ final class AppState {
             }
         }
 
-        // A terminal permission prompt announced by a Notification waits
-        // display-only until the next activity event clears it.
+        let kiroApproval = sessions[sessionId]?.kiroPendingApprovals.first
+        if event.isKiroPermissionRequest, kiroApproval != nil, displayOnlyWaitBefore != .approval {
+            attend(.requestRaisedElsewhere, sessionId: sessionId)
+            if surface == .collapsed, Self.autoExpandOnPermission(), shouldAutoOpenPendingSurface(for: sessionId) {
+                withAnimation(NotchAnimation.open) { surface = .sessionList }
+            }
+        }
         noteDisplayOnlyWait(
             sessionId: sessionId,
             was: displayOnlyWaitBefore,
-            asking: Self.displayOnlyWaitAsk(forHookEvent: event, normalizedEventName: normalizedEventName)
+            asking: kiroApproval.map { .permission(tool: $0.tool, detail: nil) }
+                ?? Self.displayOnlyWaitAsk(forHookEvent: event, normalizedEventName: normalizedEventName),
+            announce: event.isKiroPermissionRequest
         )
 
         scheduleSave()

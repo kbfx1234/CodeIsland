@@ -3423,7 +3423,7 @@ struct ConfigInstaller {
                 ("SessionEnd", 5),
             ]),
             ((folder as NSString).appendingPathComponent("codeisland-approvals.json"), [
-                ("PermissionRequest", 86400),
+                ("PermissionRequest", 5),
             ]),
         ]
     }
@@ -3449,6 +3449,14 @@ struct ConfigInstaller {
             guard let document = parseJSONFile(at: file.path, fm: fm),
                   (document["version"] as? String) == "v1",
                   let list = document["hooks"] as? [Any] else { return false }
+            if let timeout = file.events.first(where: { $0.0 == "PermissionRequest" })?.1 {
+                // Repair the 24-hour timeout installed by older versions.
+                return list.contains {
+                    guard isOurKiroHook($0), let hook = $0 as? [String: Any],
+                          let trigger = hook["trigger"] as? String else { return false }
+                    return kiroTriggerKey(trigger) == "permissionrequest" && hook["timeout"] as? Int == timeout
+                }
+            }
             return kiroHookList(list, holdsOursFor: file.events.map { $0.0 })
         }
     }

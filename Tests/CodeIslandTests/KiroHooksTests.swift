@@ -121,7 +121,7 @@ final class KiroHooksTests: XCTestCase {
         // PermissionRequest (Kiro CLI 3.4) alone in its own file.
         let approvals = try list(approvalsPath)
         XCTAssertEqual(approvals.map { $0["trigger"] as? String }, ["PermissionRequest"])
-        XCTAssertEqual(approvals.first?["timeout"] as? Int, 86400)
+        XCTAssertEqual(approvals.first?["timeout"] as? Int, 5)
         XCTAssertTrue(approvals.allSatisfy(isOurs))
         XCTAssertEqual(try read(approvalsPath)["version"] as? String, "v1")
 
@@ -150,6 +150,23 @@ final class KiroHooksTests: XCTestCase {
             XCTAssertTrue(ConfigInstaller.installExternalHooks(cli: cli, fm: fm))
             XCTAssertTrue(ConfigInstaller.isHooksInstalled(for: cli, fm: fm), path)
         }
+    }
+
+    func testTheOldBlockingApprovalTimeoutIsRepaired() throws {
+        try fm.createDirectory(atPath: kiroRoot, withIntermediateDirectories: true)
+        let cli = try kiroCLI()
+        XCTAssertTrue(ConfigInstaller.installExternalHooks(cli: cli, fm: fm))
+        var approvals = try list(approvalsPath)
+        approvals[0]["timeout"] = 86400
+        approvals.append(userHook("audit", trigger: "PermissionRequest"))
+        try write(["version": "v1", "hooks": approvals], to: approvalsPath)
+
+        XCTAssertFalse(ConfigInstaller.isHooksInstalled(for: cli, fm: fm))
+        XCTAssertTrue(ConfigInstaller.installExternalHooks(cli: cli, fm: fm))
+        let repaired = try list(approvalsPath)
+        XCTAssertEqual(repaired.first?["name"] as? String, "audit")
+        XCTAssertEqual(repaired.first(where: isOurs)?["timeout"] as? Int, 5)
+        XCTAssertTrue(ConfigInstaller.isHooksInstalled(for: cli, fm: fm))
     }
 
     func testTheUsersHooksAreLeftWhereTheyAre() throws {

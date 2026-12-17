@@ -76,6 +76,7 @@ enum RemovedSessionRevivalEvidence {
     /// the agent on the user like a queued request does, so it always surfaces.
     static func forHookEvent(_ event: HookEvent, normalizedEventName: String) -> Self {
         if workStartingHooks.contains(normalizedEventName) { return .activeWork }
+        if event.isKiroPermissionRequest { return .blockingRequest }
         if normalizedEventName == "Notification",
            QuestionPayload.from(event: event) != nil
             || AppState.displayOnlyWaitAsk(forHookEvent: event, normalizedEventName: normalizedEventName) != nil {

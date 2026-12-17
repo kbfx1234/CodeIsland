@@ -96,8 +96,10 @@ public struct SessionSnapshot: Sendable {
         didSet {
             statusIsUnconfirmed = false
             if status != .idle { hasUnreadCompletion = false }
+            if status != .waitingApproval { kiroPendingApprovals.removeAll() }
         }
     }
+    public var kiroPendingApprovals: [KiroHookPayload.NativeApproval] = []
     /// No end event was available when the island stopped showing live activity.
     public var statusIsUnconfirmed = false
     public var hasUnreadCompletion = false
@@ -1374,6 +1376,20 @@ private func applyHookEvent(
         }
     }
 
+    if let approvals = sessions[sessionId]?.kiroPendingApprovals, !approvals.isEmpty {
+        switch eventName {
+        case "PostToolUse", "PostToolUseFailure", "PermissionDenied":
+            if let index = approvals.firstIndex(where: { $0.matches(event) }) {
+                sessions[sessionId]?.kiroPendingApprovals.remove(at: index)
+                if approvals.count == 1 { sessions[sessionId]?.status = .processing }
+            }
+        case "Stop", "Interrupt", "UserPromptSubmit":
+            sessions[sessionId]?.status = .processing
+        default:
+            break
+        }
+    }
+
     // Preserve actionable states: don't let activity updates overwrite waiting states
     let isWaiting = sessions[sessionId]?.status == .waitingApproval
         || sessions[sessionId]?.status == .waitingQuestion
@@ -1432,6 +1448,15 @@ private func applyHookEvent(
             sessions[sessionId]?.currentTool = event.activityLabel
             sessions[sessionId]?.currentToolUseId = event.toolUseId
             sessions[sessionId]?.toolDescription = event.toolDescription
+        }
+    case "PermissionRequest" where event.isKiroPermissionRequest:
+        let approval = KiroHookPayload.NativeApproval(event: event)
+        sessions[sessionId]?.status = .waitingApproval
+        if let id = approval.toolUseID,
+           let index = sessions[sessionId]?.kiroPendingApprovals.firstIndex(where: { $0.toolUseID == id }) {
+            sessions[sessionId]?.kiroPendingApprovals[index] = approval
+        } else {
+            sessions[sessionId]?.kiroPendingApprovals.append(approval)
         }
     case "PostToolUse", "PostToolUseFailure":
         let success = eventName == "PostToolUse"

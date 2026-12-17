@@ -2,8 +2,7 @@ import XCTest
 @testable import CodeIslandCore
 
 /// Kiro CLI: an event its V3 harness delivers twice (CodeIsland's hook in
-/// ~/.kiro/hooks, and the codeisland agent's) carries the stdin's digest,
-/// and an answer goes back in the shape Kiro reads.
+/// ~/.kiro/hooks, and the codeisland agent's) carries the stdin's digest.
 final class KiroHookPayloadTests: XCTestCase {
     private func intake(_ stdin: [String: Any], source: String? = "kiro", digest: String = "digest-1") throws -> HookIntake {
         try XCTUnwrap(HookIntake(stdin: stdin, facts: HookIntake.Facts(sourceTag: source, stdinDigest: { digest })))
@@ -45,7 +44,7 @@ final class KiroHookPayloadTests: XCTestCase {
         XCTAssertFalse(filter.isRepeat(digest: "stop", now: start.addingTimeInterval(2)))
     }
 
-    func testAPermissionRequestWaitsAndIsAnsweredInKirosShape() throws {
+    func testAPermissionRequestLeavesTheDecisionWithKiro() throws {
         let request = try intake([
             "hook_event_name": "PermissionRequest",
             "session_id": "sess_5e748cf0",
@@ -54,26 +53,12 @@ final class KiroHookPayloadTests: XCTestCase {
             "tool_input": ["path": "/Users/u/notes/todo.md"],
             "permission": ["capability": "fs_read", "paths": ["/Users/u/notes/todo.md"]],
         ])
-        XCTAssertTrue(request.waitsForAnswer)
-        XCTAssertEqual(request.answerFormat, .kiroDecision)
-
-        func answer(_ island: String) -> String? {
-            request.stdout(forAnswer: Data(island.utf8)).flatMap { String(data: $0, encoding: .utf8) }
-        }
-        XCTAssertEqual(
-            answer(#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#),
-            #"{"hookSpecificOutput":{"decision":{"behavior":"allow"}}}"#
-        )
-        XCTAssertEqual(
-            answer(#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}}"#),
-            #"{"hookSpecificOutput":{"decision":{"behavior":"deny"}}}"#
-        )
-        XCTAssertEqual(
-            answer(#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Not now"}}}"#),
-            #"{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"Not now"}}}"#
-        )
-        // No decision stays none: Kiro then asks in its own prompt.
-        XCTAssertEqual(answer("{}"), "{}")
+        XCTAssertTrue(request.isPermission)
+        XCTAssertFalse(request.waitsForAnswer)
+        XCTAssertNil(request.stdout(forAnswer: Data("{}".utf8)))
+        let allow = Data(#"{"hookSpecificOutput":{"decision":{"behavior":"allow"}}}"#.utf8)
+        XCTAssertNil(request.stdout(forAnswer: allow))
+        XCTAssertTrue(KiroHookPayload.isPermissionRequest(source: "kiro-cli", eventName: "permissionRequest"))
     }
 
     /// Everyone else still gets the island's answer as it is.

@@ -5038,7 +5038,7 @@ private struct SessionCard: View {
             return session.currentTool.map(LiveRow.tool) ?? .thinking
         case .needsYou:
             guard !showsExternalCursorQuestion,
-                  !(session.status == .waitingApproval && approvalQueueIndex != nil),
+                  !(session.status == .waitingApproval && (approvalQueueIndex != nil || !session.kiroPendingApprovals.isEmpty)),
                   let tool = session.currentTool else { return nil }
             return .tool(tool)
         case .done, .idle, .unconfirmed, .stopped, .error:
@@ -5130,6 +5130,8 @@ private struct SessionCard: View {
                 // Inline approval controls (when user keeps panel in session list)
                 if session.status == .waitingApproval, let idx = approvalQueueIndex {
                     approvalBlock(queueIndex: idx)
+                } else if let approval = session.kiroPendingApprovals.first {
+                    kiroApprovalBlock(approval)
                 }
 
                 if showsExternalCursorQuestion {
@@ -5358,6 +5360,37 @@ private struct SessionCard: View {
 
     // MARK: Requests (approval, questions)
 
+    private func kiroApprovalBlock(_ approval: KiroHookPayload.NativeApproval) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if let tool = approval.tool {
+                    SessionToolChip(tool: tool, color: cardStatus.color, fontSize: fontSize)
+                        .accessibilityLabel(Text(verbatim: tool))
+                }
+                Spacer(minLength: 4)
+                if session.canJumpFromNotch {
+                    SessionInlineButton(
+                        title: L10n.shared["session_approve_in_terminal"],
+                        style: .primary,
+                        fontSize: buttonFontSize,
+                        action: handleSessionClick
+                    )
+                }
+            }
+            if let parameters = approval.parameters {
+                ScrollView {
+                    Text(verbatim: parameters)
+                        .font(.system(size: fontSize, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 96)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     /// The waiting approval: what it wants to run, and the actions — in the
     /// approval card's order, so a hand that learned one finds the same
     /// button in the same place on the other.
@@ -5515,6 +5548,7 @@ private struct SessionCard: View {
     private var compactExpands: Bool {
         guard cardStatus == .needsYou else { return false }
         return (session.status == .waitingApproval && approvalQueueIndex != nil)
+            || !session.kiroPendingApprovals.isEmpty
             || showsExternalCursorQuestion
             || showsQuestionWaitingRow
             || session.currentTool != nil
@@ -5614,6 +5648,8 @@ private struct SessionCard: View {
     private var compactRequest: some View {
         if session.status == .waitingApproval, let idx = approvalQueueIndex {
             approvalBlock(queueIndex: idx)
+        } else if let approval = session.kiroPendingApprovals.first {
+            kiroApprovalBlock(approval)
         } else if showsExternalCursorQuestion {
             cursorQuestionBlock
         } else if showsQuestionWaitingRow {

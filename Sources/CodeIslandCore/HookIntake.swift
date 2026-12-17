@@ -140,8 +140,6 @@ public struct HookIntake {
         case verbatim
         /// Gemini CLI and Google Antigravity read `{"decision":"allow"|"deny"}`.
         case geminiDecision
-        /// Kiro CLI reads its own `hookSpecificOutput` (`KiroHookPayload`).
-        case kiroDecision
     }
 
     /// The environment variables the interpretation reads. An edge sends no
@@ -514,8 +512,13 @@ public struct HookIntake {
         // against its own schema for the step: an answer in the island's format is not
         // one it acts on, and on a permission step (`preToolUse` among them) an answer
         // it cannot use blocks the tool. Printing nothing leaves the call to Cursor.
-        // Nor does a hook whose edge does not wait (``Facts/edgeWaits``).
+        // Kiro shows its native prompt only after its hook exits. Its request
+        // reaches the island as an observation, with no answer sent back.
+        let isKiroPermission = KiroHookPayload.isPermissionRequest(
+            source: effectiveSource ?? sourceTag, eventName: normalizedEventName
+        )
         let waitsForAnswer = (isPermission || isQuestion) && !isCursorPayload && facts.edgeWaits != false
+            && !isKiroPermission
 
         self.payload = json
         self.facts = facts
@@ -527,9 +530,7 @@ public struct HookIntake {
         self.isPermission = isPermission
         self.isQuestion = isQuestion
         self.waitsForAnswer = waitsForAnswer
-        self.answerFormat = isGeminiBasedSource ? .geminiDecision
-            : SessionSnapshot.normalizedSupportedSource(effectiveSource ?? sourceTag) == "kiro" ? .kiroDecision
-            : .verbatim
+        self.answerFormat = isGeminiBasedSource ? .geminiDecision : .verbatim
         // Gemini prints its own approval prompt in the terminal; give it a moment
         // to show before the island's card does.
         self.deliveryDelay = isGeminiBasedSource && isPermission ? 0.25 : 0
@@ -738,8 +739,6 @@ public struct HookIntake {
                 return Data("{\"decision\":\"deny\"}".utf8)
             }
             return response
-        case .kiroDecision:
-            return KiroHookPayload.permissionAnswer(response)
         }
     }
 

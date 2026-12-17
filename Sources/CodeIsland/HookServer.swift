@@ -313,7 +313,7 @@ class HookServer {
         // anyway), so an island card in front of it only doubled every approval
         // and left a card behind when the user answered in Antigravity. The
         // bridge has already told Antigravity to decide for itself (#339).
-        if normalizedEventName == "PermissionRequest" {
+        if normalizedEventName == "PermissionRequest", !event.isKiroPermissionRequest {
             return .permission
         }
         if normalizedEventName == "Notification", QuestionPayload.from(event: event) != nil {

@@ -191,6 +191,44 @@ final class HookServerTransportTests: XCTestCase {
         hook.close()
     }
 
+    func testKiroMirrorsApprovalAndReturnsControlToTheTerminal() throws {
+        let socket = "/tmp/ci-kiro-\(UUID().uuidString.prefix(8)).sock"
+        let local = HookServer(appState: appState, socketPath: socket)
+        XCTAssertTrue(local.start())
+        defer { local.stop() }
+
+        func send(_ event: String, path: String, tool: String = "read_file") throws -> String {
+            let hook = try XCTUnwrap(RawHook.connect(to: socket))
+            defer { hook.close() }
+            hook.write(#"{"hook_event_name":"\#(event)","session_id":"kiro-1","_source":"kiro","_rex_block":"test-block","tool_name":"\#(tool)","tool_input":{"path":"\#(path)"}}"#)
+            let answer = hook.readAnswerInBackground()
+            pump(until: { answer.value != nil }, timeout: 1, "Kiro's hook waited for an island decision")
+            return String(decoding: try XCTUnwrap(answer.value), as: UTF8.self)
+        }
+
+        XCTAssertEqual(try send("PermissionRequest", path: "/tmp/one"), "{}")
+        XCTAssertEqual(try send("PermissionRequest", path: "/tmp/two"), "{}")
+        XCTAssertTrue(appState.permissionQueue.isEmpty)
+        XCTAssertEqual(appState.displayOnlyWaitKind(forSession: "kiro-1"), .approval)
+        XCTAssertEqual(appState.sessions["kiro-1"]?.rexBlockId, "test-block")
+        XCTAssertEqual(appState.sessions["kiro-1"]?.kiroPendingApprovals.first?.tool, "read_file")
+        XCTAssertTrue(appState.sessions["kiro-1"]?.kiroPendingApprovals.first?.parameters?.contains("/tmp/one") == true)
+
+        _ = try send("PostToolUse", path: "/tmp/other", tool: "write")
+        XCTAssertEqual(appState.sessions["kiro-1"]?.kiroPendingApprovals.count, 2)
+        _ = try send("PostToolUse", path: "/tmp/one")
+        XCTAssertEqual(appState.sessions["kiro-1"]?.kiroPendingApprovals.count, 1)
+        XCTAssertTrue(appState.sessions["kiro-1"]?.kiroPendingApprovals.first?.parameters?.contains("/tmp/two") == true)
+        _ = try send("PermissionDenied", path: "/tmp/two")
+        XCTAssertNil(appState.displayOnlyWaitKind(forSession: "kiro-1"))
+        XCTAssertEqual(appState.sessions["kiro-1"]?.kiroPendingApprovals.count, 0)
+
+        _ = try send("PermissionRequest", path: "/tmp/three")
+        _ = try send("Stop", path: "/tmp/three")
+        XCTAssertEqual(appState.sessions["kiro-1"]?.status, .idle)
+        XCTAssertEqual(appState.sessions["kiro-1"]?.kiroPendingApprovals.count, 0)
+    }
+
     /// A held request stays answerable for as long as its hook waits — the
     /// bridge waits up to a day for someone who stepped away (#306). The
     /// safety net that checks held requests now and then never cuts off a

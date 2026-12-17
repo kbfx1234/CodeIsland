@@ -30,6 +30,7 @@ public enum EventNormalizer {
         // Kiro CLI (camelCase, agent-scoped)
         case "agentSpawn":            return "SessionStart"
         case "userPromptSubmit":      return "UserPromptSubmit"
+        case "permissionRequest":     return "PermissionRequest"
         // Traecli (snake_case)
         case "session_start":         return "SessionStart"
         case "session_end":           return "SessionEnd"
