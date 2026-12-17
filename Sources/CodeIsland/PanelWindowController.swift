@@ -111,6 +111,13 @@ struct PanelScreenHopMotion {
 }
 
 enum PanelHeightMetrics {
+    /// The "unlimited" setting is a list policy, not a request for a
+    /// screen-sized window when only a few cards exist.
+    static func windowSessionBudget(configuredMaxVisible: Int, sessionCount: Int) -> Int {
+        guard configuredMaxVisible >= 99 else { return configuredMaxVisible }
+        return max(SettingsDefaults.maxVisibleSessions, sessionCount)
+    }
+
     /// Window height the panel asks for before clamping to the screen: room
     /// for `maxVisibleSessions` cards plus the notch bar. Shared with the
     /// completion card, whose reply area has to fit inside the same window.
@@ -204,8 +211,12 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     }
 
     private func panelSize(for screen: NSScreen) -> NSSize {
+        let configuredMaxVisible = UserDefaults.standard.integer(forKey: SettingsKey.maxVisibleSessions)
         let desiredH = PanelHeightMetrics.desiredHeight(
-            maxVisibleSessions: UserDefaults.standard.integer(forKey: SettingsKey.maxVisibleSessions)
+            maxVisibleSessions: PanelHeightMetrics.windowSessionBudget(
+                configuredMaxVisible: configuredMaxVisible,
+                sessionCount: appState.sessions.count
+            )
         )
         // Clamp to the screen's usable height. A borderless, non-opaque panel with a
         // very tall backing store (e.g. maxVisibleSessions=99 → 8970pt, ~18k px tall on
@@ -273,6 +284,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                 guard let self else { return }
                 self.isSessionObservationArmed = false
                 self.updateVisibility()
+                self.updatePosition()
                 self.armSessionObservation()
             }
         }
