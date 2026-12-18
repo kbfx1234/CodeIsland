@@ -100,6 +100,42 @@ final class PanelFitLayoutTests: XCTestCase {
         XCTAssertGreaterThan(gap, 200, "single-session panel stretched to fill window (gap=\(gap)pt)")
     }
 
+    func testSingleSessionQuotaDetailPanelExpandsVisibly() throws {
+        let state = AppState()
+        var kiroTotals = KiroUsageTotals()
+        kiroTotals.credits = 12.5
+        kiroTotals.turnCount = 3
+        state.kiroUsage = KiroUsageScanner.Snapshot(
+            last5h: kiroTotals,
+            today: kiroTotals,
+            hourlyCredits: [1, 2, 3],
+            scannedAt: Date()
+        )
+        var s = SessionSnapshot(startTime: Date().addingTimeInterval(-240))
+        s.source = "kiro"
+        s.cwd = "/Users/dev/code/t3code"
+        s.status = .running
+        s.currentTool = "execute_bash"
+        s.toolDescription = "npm test"
+        state.sessions = ["s0": s]
+        state.activeSessionId = "s0"
+        state.refreshDerivedState()
+        state.surface = .sessionList
+
+        let panel = try PanelHost(state, notchHeight: 32)
+        defer { panel.close() }
+        panel.settle()
+        let collapsedHeight = panel.height - (try panel.gapUnderPanel())
+
+        state.showQuotaDetailPanel = true
+        panel.settle()
+        let expandedGap = try panel.gapUnderPanel()
+        let expandedHeight = panel.height - expandedGap
+
+        XCTAssertGreaterThan(expandedHeight - collapsedHeight, 50, "quota detail drawer did not expand visibly")
+        XCTAssertGreaterThan(expandedGap, 0, "expanded quota detail drawer ran off the bottom of the window")
+    }
+
     func testFewTallSessionsStayInsideTheWindow() throws {
         // Four sessions — under the five the window is sized for — but with
         // a task list, an approval row and a recap they ran ~150pt past the

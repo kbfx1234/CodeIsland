@@ -4091,37 +4091,42 @@ private struct SessionListFooter: View {
                         appState.showQuotaDetailPanel.toggle()
                     }
                 } label: {
-                    if providers.count == 1, providers[0].id == "claude", content.limits, let snapshot {
-                        HStack(spacing: 0) {
-                            QuotaFooterLine(snapshot: snapshot, error: error, usage: usage)
-                            footerExpandChevron
-                                .padding(.trailing, 12)
-                        }
-                    } else if providers.count == 1, providers[0].id == "claude", content.tokens, let usage {
-                        HStack(spacing: 0) {
-                            UsageFooterLine(usage: usage)
-                            footerExpandChevron
-                                .padding(.trailing, 12)
-                        }
-                    } else if providers.count == 1, providers[0].id == "kiro" {
-                        HStack(spacing: 0) {
-                            KiroUsageFooterLine(
-                                usage: kiroUsage,
-                                account: kiroAccount.snapshot,
-                                isUsingCache: kiroAccount.isUsingCache
+                    Group {
+                        if providers.count == 1, providers[0].id == "claude", content.limits, let snapshot {
+                            HStack(spacing: 0) {
+                                QuotaFooterLine(snapshot: snapshot, error: error, usage: usage)
+                                footerExpandChevron
+                                    .padding(.trailing, 12)
+                            }
+                        } else if providers.count == 1, providers[0].id == "claude", content.tokens, let usage {
+                            HStack(spacing: 0) {
+                                UsageFooterLine(usage: usage)
+                                footerExpandChevron
+                                    .padding(.trailing, 12)
+                            }
+                        } else if providers.count == 1, providers[0].id == "kiro" {
+                            HStack(spacing: 0) {
+                                KiroUsageFooterLine(
+                                    usage: kiroUsage,
+                                    account: kiroAccount.snapshot,
+                                    isUsingCache: kiroAccount.isUsingCache
+                                )
+                                footerExpandChevron
+                                    .padding(.trailing, 12)
+                            }
+                        } else {
+                            UnifiedMultiProviderFooterRow(
+                                providers: providers,
+                                claudeUsage: usage,
+                                isExpanded: appState.showQuotaDetailPanel
                             )
-                            footerExpandChevron
-                                .padding(.trailing, 12)
                         }
-                    } else {
-                        UnifiedMultiProviderFooterRow(
-                            providers: providers,
-                            claudeUsage: usage,
-                            isExpanded: appState.showQuotaDetailPanel
-                        )
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .background(hoveringFooter ? Color.white.opacity(0.04) : Color.clear)
                 .onHover { hoveringFooter = $0 }
                 .help(l10n["quota_footer_toggle_hint"])
@@ -4184,6 +4189,8 @@ private struct SessionListFooter: View {
         Image(systemName: appState.showQuotaDetailPanel ? "chevron.up" : "chevron.down")
             .font(.system(size: 8.5, weight: .semibold))
             .foregroundStyle(.white.opacity(hoveringFooter ? 0.72 : 0.40))
+            .frame(minWidth: 18, minHeight: 22)
+            .contentShape(Rectangle())
     }
 }
 
@@ -4196,11 +4203,10 @@ private struct UnifiedMultiProviderFooterRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(providers) { provider in
-                        providerPill(provider)
-                    }
+            ViewThatFits(in: .horizontal) {
+                providerPills
+                ScrollView(.horizontal, showsIndicators: false) {
+                    providerPills
                 }
             }
             Spacer(minLength: 4)
@@ -4216,6 +4222,14 @@ private struct UnifiedMultiProviderFooterRow: View {
         .padding(.top, 6)
         .padding(.bottom, 8)
         .contentShape(Rectangle())
+    }
+
+    private var providerPills: some View {
+        HStack(spacing: 10) {
+            ForEach(providers) { provider in
+                providerPill(provider)
+            }
+        }
     }
 
     private func providerPill(_ provider: UnifiedQuotaProvider) -> some View {

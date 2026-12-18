@@ -217,7 +217,8 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     }
 
     private func panelSize(for screen: NSScreen) -> NSSize {
-        let configuredMaxVisible = UserDefaults.standard.integer(forKey: SettingsKey.maxVisibleSessions)
+        let configuredMaxVisible = UserDefaults.standard.object(forKey: SettingsKey.maxVisibleSessions) as? Int
+            ?? SettingsDefaults.maxVisibleSessions
         let desiredH = PanelHeightMetrics.desiredHeight(
             maxVisibleSessions: PanelHeightMetrics.windowSessionBudget(
                 configuredMaxVisible: configuredMaxVisible,
@@ -594,9 +595,16 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         guard let panel = panel else { return }
         let screen = chosenScreen()
         // Another display than the one the view was built for is a display
-        // change, which rebuilds the view for that display's notch.
-        guard ScreenDetector.signature(for: screen) == lastChosenScreenSignature else {
+        // change, which rebuilds the view for that display's notch. If the
+        // user is interacting with the island on its current display, keep it
+        // there but still resize it in place (e.g. expanding the quota drawer).
+        if ScreenDetector.signature(for: screen) != lastChosenScreenSignature {
             refreshCurrentScreen()
+            guard !isAnimatingScreenHop else { return }
+            let heldScreen = NSScreen.screens.first {
+                ScreenDetector.signature(for: $0) == lastChosenScreenSignature
+            } ?? panel.screen ?? screen
+            panel.setFrame(panelFrame(for: heldScreen), display: true)
             return
         }
         panel.setFrame(panelFrame(for: screen), display: true)
