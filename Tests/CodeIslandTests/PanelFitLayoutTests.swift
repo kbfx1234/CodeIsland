@@ -136,6 +136,35 @@ final class PanelFitLayoutTests: XCTestCase {
         XCTAssertGreaterThan(expandedGap, 0, "expanded quota detail drawer ran off the bottom of the window")
     }
 
+    func testVisibleIslandHitGeometryExcludesTransparentSpacerBelowIsland() {
+        let panelFrame = NSRect(x: 650, y: 460, width: 620, height: 620)
+        // Island is 580x280 anchored at the top center with a 5pt floating-pill top inset:
+        // x in [670, 1250], y in [795, 1075]
+        XCTAssertTrue(PanelIslandHitGeometry.contains(
+            pointer: NSPoint(x: 960, y: 810),
+            panelFrame: panelFrame,
+            islandWidth: 580,
+            islandHeight: 280,
+            topInset: 5
+        ))
+        // Transparent spacer directly underneath the visible island must not count as hovered.
+        XCTAssertFalse(PanelIslandHitGeometry.contains(
+            pointer: NSPoint(x: 960, y: 780),
+            panelFrame: panelFrame,
+            islandWidth: 580,
+            islandHeight: 280,
+            topInset: 5
+        ))
+        // Above the floating-pill 5pt top inset is also outside.
+        XCTAssertFalse(PanelIslandHitGeometry.contains(
+            pointer: NSPoint(x: 960, y: 1078),
+            panelFrame: panelFrame,
+            islandWidth: 580,
+            islandHeight: 280,
+            topInset: 5
+        ))
+    }
+
     func testFewTallSessionsStayInsideTheWindow() throws {
         // Four sessions — under the five the window is sized for — but with
         // a task list, an approval row and a recap they ran ~150pt past the

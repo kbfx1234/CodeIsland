@@ -158,6 +158,10 @@ struct NotchPanelView: View {
     @State private var quotaChipWidth: CGFloat = 0
     /// Measured width of the collapsed right wing (0 until first laid out).
     @State private var rightWingWidth: CGFloat = 0
+    /// Measured height of the visible black island (excluding the transparent
+    /// spacer below it), used to verify whether the pointer actually left the
+    /// island before collapsing on a spurious AppKit mouseExited.
+    @State private var visibleIslandHeight: CGFloat = 0
 
     private var isActive: Bool { !appState.sessions.isEmpty }
     /// First launch / no-session state should still render a visible marker so the app
@@ -557,6 +561,7 @@ struct NotchPanelView: View {
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleIslandHeight = $0 }
             .padding(.top, isFloatingPill ? 5 : 0)
             .offset(y: curtainOffset)
             .opacity(curtainOpacity)
@@ -709,23 +714,18 @@ struct NotchPanelView: View {
                     }
                     // …and collapse an expanded panel after a grace delay so an
                     // accidental mouse-out doesn't flicker it shut.
-                    hoverTimer?.invalidate()
-                    hoverTimer = Timer.scheduledTimer(withTimeInterval: NotchHoverInteraction.collapseDelay, repeats: false) { _ in
-                        Task { @MainActor in
-                            guard !isHovered else { return }
-                            hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .collapseDelayElapsed)
-                            withAnimation(NotchAnimation.close) {
-                                appState.surface = .collapsed
-                            }
-                        }
-                    }
+                    scheduleHoverCollapseCheck(delay: NotchHoverInteraction.collapseDelay)
                 }
             }
             .onChange(of: appState.surface) { _, newSurface in
                 // The surface can change from outside the hover flow (auto-expand
                 // cards, click-to-close, …) — keep the phase from going stale.
-                if newSurface == .collapsed && !isHovered {
-                    hoverPhase = .collapsed
+                if newSurface == .collapsed {
+                    hoverTimer?.invalidate()
+                    hoverTimer = nil
+                    if !isHovered {
+                        hoverPhase = .collapsed
+                    }
                 } else if newSurface.isExpanded && hoverPhase != .expanded {
                     hoverPhase = .expanded
                 }
@@ -751,6 +751,35 @@ struct NotchPanelView: View {
             panelWidth: panelWidth, notchWidth: notchW, hasNotch: hasNotch
         ))
         .animation(NotchAnimation.open, value: appState.surface)
+    }
+
+    /// Collapse an expanded panel after `delay`, unless SwiftUI's `onHover(false)`
+    /// was a spurious AppKit tracking-area exit fired during a layout shift or
+    /// drawer toggle while the hardware pointer is still physically on the island.
+    private func scheduleHoverCollapseCheck(delay: TimeInterval) {
+        hoverTimer?.invalidate()
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
+            Task { @MainActor in
+                guard !isHovered else { return }
+                guard appState.surface.isExpanded else { return }
+                if let delegate = NSApp.delegate as? AppDelegate,
+                   let pc = delegate.panelController,
+                   pc.isPointerInsideVisibleIsland(
+                       islandWidth: panelWidth,
+                       islandHeight: visibleIslandHeight,
+                       topInset: isFloatingPill ? 5 : 0,
+                       horizontalOffset: quotaReserve.shift + rightWingReserve / 2
+                   ) {
+                    appState.followUps.pointerOverIsland = true
+                    scheduleHoverCollapseCheck(delay: 0.25)
+                    return
+                }
+                hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .collapseDelayElapsed)
+                withAnimation(NotchAnimation.close) {
+                    appState.surface = .collapsed
+                }
+            }
+        }
     }
 }
 

@@ -111,6 +111,12 @@ struct PanelScreenHopMotion {
 }
 
 enum PanelHeightMetrics {
+    /// Minimum transparent window height for the hosting NSPanel so expanding
+    /// inline drawers (quota breakdown, history drawer, completion reply) does
+    /// not need to resize the window underneath the user's cursor or crush 1–2
+    /// session cards to zero scroll height. The visible island hugs its content.
+    static let stableWindowMinimumHeight: CGFloat = 620
+
     /// Extra window room reserved while the unified quota detail drawer is
     /// expanded below the session list, so a 1–2 session window still fits
     /// both the active card(s) and the multi-provider breakdown.
@@ -130,6 +136,42 @@ enum PanelHeightMetrics {
         let sessions = CGFloat(max(2, maxVisibleSessions))
         let base = max(300, sessions * 90 + 60)
         return quotaDetailExpanded ? base + quotaDetailExtraHeight : base
+    }
+}
+
+enum PanelIslandHitGeometry {
+    /// Screen-coordinate rectangle of the visible black island anchored at the
+    /// top center of `panelFrame`. Used to reject spurious AppKit `.onHover(false)`
+    /// exits fired during layout changes or window resizes while the pointer is
+    /// still over the island.
+    static func visibleIslandRect(
+        panelFrame: NSRect,
+        islandWidth: CGFloat,
+        islandHeight: CGFloat,
+        topInset: CGFloat,
+        horizontalOffset: CGFloat = 0
+    ) -> NSRect {
+        guard islandWidth > 0, islandHeight > 0 else { return .zero }
+        let x = panelFrame.midX - islandWidth / 2 + horizontalOffset
+        let y = panelFrame.maxY - topInset - islandHeight
+        return NSRect(x: x, y: y, width: islandWidth, height: islandHeight)
+    }
+
+    static func contains(
+        pointer: NSPoint,
+        panelFrame: NSRect,
+        islandWidth: CGFloat,
+        islandHeight: CGFloat,
+        topInset: CGFloat,
+        horizontalOffset: CGFloat = 0
+    ) -> Bool {
+        visibleIslandRect(
+            panelFrame: panelFrame,
+            islandWidth: islandWidth,
+            islandHeight: islandHeight,
+            topInset: topInset,
+            horizontalOffset: horizontalOffset
+        ).contains(pointer)
     }
 }
 
@@ -219,12 +261,15 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     private func panelSize(for screen: NSScreen) -> NSSize {
         let configuredMaxVisible = UserDefaults.standard.object(forKey: SettingsKey.maxVisibleSessions) as? Int
             ?? SettingsDefaults.maxVisibleSessions
-        let desiredH = PanelHeightMetrics.desiredHeight(
-            maxVisibleSessions: PanelHeightMetrics.windowSessionBudget(
-                configuredMaxVisible: configuredMaxVisible,
-                sessionCount: appState.sessions.count
-            ),
-            quotaDetailExpanded: appState.showQuotaDetailPanel
+        let desiredH = max(
+            PanelHeightMetrics.stableWindowMinimumHeight,
+            PanelHeightMetrics.desiredHeight(
+                maxVisibleSessions: PanelHeightMetrics.windowSessionBudget(
+                    configuredMaxVisible: configuredMaxVisible,
+                    sessionCount: appState.sessions.count
+                ),
+                quotaDetailExpanded: appState.showQuotaDetailPanel
+            )
         )
         // Clamp to the screen's usable height. A borderless, non-opaque panel with a
         // very tall backing store (e.g. maxVisibleSessions=99 → 8970pt, ~18k px tall on
@@ -591,6 +636,23 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func applyFrameIfNeeded(_ targetFrame: NSRect, to panel: NSPanel) {
+        let current = panel.frame
+        guard abs(current.origin.x - targetFrame.origin.x) > 0.5
+            || abs(current.origin.y - targetFrame.origin.y) > 0.5
+            || abs(current.size.width - targetFrame.size.width) > 0.5
+            || abs(current.size.height - targetFrame.size.height) > 0.5 else {
+            return
+        }
+        panel.setFrame(targetFrame, display: true)
+    }
+
+    private func currentHeldScreen(fallback: NSScreen) -> NSScreen {
+        NSScreen.screens.first {
+            ScreenDetector.signature(for: $0) == lastChosenScreenSignature
+        } ?? panel?.screen ?? fallback
+    }
+
     private func updatePosition() {
         guard let panel = panel else { return }
         let screen = chosenScreen()
@@ -601,13 +663,11 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         if ScreenDetector.signature(for: screen) != lastChosenScreenSignature {
             refreshCurrentScreen()
             guard !isAnimatingScreenHop else { return }
-            let heldScreen = NSScreen.screens.first {
-                ScreenDetector.signature(for: $0) == lastChosenScreenSignature
-            } ?? panel.screen ?? screen
-            panel.setFrame(panelFrame(for: heldScreen), display: true)
+            let heldScreen = currentHeldScreen(fallback: screen)
+            applyFrameIfNeeded(panelFrame(for: heldScreen), to: panel)
             return
         }
-        panel.setFrame(panelFrame(for: screen), display: true)
+        applyFrameIfNeeded(panelFrame(for: screen), to: panel)
     }
 
     private func panelFrame(for screen: NSScreen) -> NSRect {
@@ -914,6 +974,25 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         return appState.followUps.pointerOverIsland && panel.frame.contains(NSEvent.mouseLocation)
     }
 
+    /// Whether the hardware pointer is physically inside the rendered black
+    /// island (not the transparent spacer below it).
+    func isPointerInsideVisibleIsland(
+        islandWidth: CGFloat,
+        islandHeight: CGFloat,
+        topInset: CGFloat,
+        horizontalOffset: CGFloat = 0
+    ) -> Bool {
+        guard let panel, panel.isVisible else { return false }
+        return PanelIslandHitGeometry.contains(
+            pointer: NSEvent.mouseLocation,
+            panelFrame: panel.frame,
+            islandWidth: islandWidth,
+            islandHeight: islandHeight,
+            topInset: topInset,
+            horizontalOffset: horizontalOffset
+        )
+    }
+
     /// Whether the island currently holds keyboard focus. It only becomes key
     /// when the user clicks into it (NotchHostingView.mouseDown).
     var isPanelKeyWindow: Bool {
@@ -935,7 +1014,8 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         // top edge therefore means the system re-placed the panel — e.g. a display
         // reconfigure clamping it below the menu bar (#263) — so snap it back.
         guard !isDraggingPanel, !isAnimatingScreenHop, let panel = panel else { return }
-        let expectedY = chosenScreen().frame.maxY - panel.frame.height
+        let anchorScreen = currentHeldScreen(fallback: chosenScreen())
+        let expectedY = anchorScreen.frame.maxY - panel.frame.height
         guard abs(panel.frame.origin.y - expectedY) > 0.5 else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.isDraggingPanel, !self.isAnimatingScreenHop else { return }
