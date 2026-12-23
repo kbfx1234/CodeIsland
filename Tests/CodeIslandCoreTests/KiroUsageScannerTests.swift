@@ -193,4 +193,67 @@ final class KiroUsageScannerTests: XCTestCase {
         try cliData(id: "session", at: now.addingTimeInterval(-10), credits: 12).write(to: cli)
         XCTAssertEqual(KiroUsageScanner.scan(kiroHome: root.path, now: now, cache: &cache).last5h.credits, 12)
     }
+
+    func testAccountLogsAggregateCumulativeDeltasPerAccount() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let now = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date())!
+        func row(_ time: Date, account: String, usage: Double) -> String {
+            let stamp = formatter.string(from: time)
+            return "\(stamp) [info] " + "{\"commandName\":\"GetUsageLimitsCommand\",\"input\":{\"profileArn\":\"\(account)\"},\"output\":{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":\(usage)}],\"userInfo\":{\"userId\":\"\(account)-user\"}}}"
+        }
+        let log = root.appendingPathComponent("20261223T000000/window1/exthost/kiro.kiroAgent/q-client.log")
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let content = [
+            row(now.addingTimeInterval(-8 * 3600), account: "a", usage: 100),
+            row(now.addingTimeInterval(-4 * 3600), account: "a", usage: 125),
+            row(now.addingTimeInterval(-2 * 3600), account: "a", usage: 150),
+            row(now.addingTimeInterval(-4 * 3600), account: "b", usage: 200),
+            row(now.addingTimeInterval(-2 * 3600), account: "b", usage: 210),
+            row(now.addingTimeInterval(-2 * 3600), account: "b", usage: 210),
+        ].joined(separator: "\n")
+        try content.write(to: log, atomically: true, encoding: .utf8)
+
+        let snapshot = try XCTUnwrap(KiroUsageScanner.scanAccountLogs(root: root.path, now: now))
+        XCTAssertEqual(snapshot.last5h.credits, 35, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.today.credits, 60, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5h.turnCount, 2)
+    }
+
+    func testAccountLogsFilterToActiveProfileAndIncludeLiveCumulativeUsage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let now = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date())!
+        func row(_ time: Date, profile: String, user: String, usage: Double) -> String {
+            let stamp = formatter.string(from: time)
+            return "\(stamp) [info] " + "{\"commandName\":\"GetUsageLimitsCommand\",\"input\":{\"profileArn\":\"\(profile)\"},\"output\":{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":\(usage)}],\"userInfo\":{\"userId\":\"\(user)\"}}}"
+        }
+        let log = root.appendingPathComponent("window/exthost/kiro.kiroAgent/q-client.log")
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let content = [
+            row(now.addingTimeInterval(-4 * 3600), profile: "active", user: "a", usage: 3300),
+            row(now.addingTimeInterval(-2 * 3600), profile: "active", user: "a", usage: 3400),
+            row(now.addingTimeInterval(-2 * 3600), profile: "other", user: "b", usage: 9000),
+        ].joined(separator: "\n")
+        try content.write(to: log, atomically: true, encoding: .utf8)
+
+        let snapshot = try XCTUnwrap(KiroUsageScanner.scanAccountLogs(
+            root: root.path,
+            now: now,
+            accountProfile: "active",
+            liveCurrentUsage: 3500
+        ))
+        XCTAssertEqual(snapshot.last5h.credits, 200, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.today.credits, 200, accuracy: 0.0001)
+    }
 }

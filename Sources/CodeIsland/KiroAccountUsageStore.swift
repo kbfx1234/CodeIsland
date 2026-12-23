@@ -20,6 +20,36 @@ final class KiroAccountUsageStore: ObservableObject {
     private let liveReader: LiveReader
     private var refreshTask: Task<Void, Never>?
 
+    nonisolated static func activeProfileARN(
+        databasePath: String = NSHomeDirectory() + "/Library/Application Support/kiro-cli/data.sqlite3"
+    ) -> String? {
+        guard FileManager.default.fileExists(atPath: databasePath) else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db else {
+            if let db { sqlite3_close_v2(db) }
+            return nil
+        }
+        sqlite3_busy_timeout(db, 1000)
+        defer { sqlite3_close_v2(db) }
+
+        var statement: OpaquePointer?
+        let sql = "SELECT value FROM state WHERE key = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        _ = "api.codewhisperer.profile".withCString { pointer in
+            sqlite3_bind_text(statement, 1, pointer, -1, transient)
+        }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let bytes = sqlite3_column_text(statement, 0) else { return nil }
+        let raw = String(cString: bytes)
+        guard let data = raw.data(using: .utf8),
+              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return value["arn"] as? String
+    }
+
     init(
         databasePathProvider: @escaping @Sendable () -> String = {
             NSHomeDirectory() + "/Library/Application Support/Kiro/User/globalStorage/state.vscdb"

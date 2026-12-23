@@ -4205,6 +4205,7 @@ private struct SessionListFooter: View {
                         appState.evaluateQuotaAlerts()
                     }
                     .onChange(of: kiroAccount.snapshot) { _, _ in
+                        if showUsageStats { appState.refreshKiroUsage() }
                         appState.evaluateQuotaAlerts()
                     }
                     .onChange(of: codexQuota.snapshot) { _, _ in

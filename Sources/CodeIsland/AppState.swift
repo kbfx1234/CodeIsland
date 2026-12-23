@@ -338,8 +338,8 @@ final class AppState {
     /// Local-transcript token usage shown in the session-list footer.
     /// Refreshed lazily on panel expansion (no resident timer, no API calls).
     var claudeUsage: ClaudeUsageScanner.Snapshot?
-    /// Local Kiro session credits; this is activity from local records, not
-    /// the account quota shown by Kiro's own `/usage` command.
+    /// Kiro credits across the account snapshots available on this Mac, with
+    /// local session records as a fallback when no account logs exist.
     var kiroUsage: KiroUsageScanner.Snapshot?
     /// Subscription rate limits (5h / weekly) from Anthropic — opt-in, network.
     let claudeQuota = ClaudeQuotaMonitor()
@@ -1601,11 +1601,21 @@ final class AppState {
             return
         }
         let cacheCopy = kiroUsageFileCache
+        let accountProfile = KiroAccountUsageStore.activeProfileARN()
+        let liveCurrentUsage = KiroAccountUsageStore.shared.snapshot?.currentUsage
         kiroUsageScanInFlight = true
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 var cache = cacheCopy
-                let snapshot = KiroUsageScanner.scan(kiroHome: home, cache: &cache)
+                let snapshot = KiroUsageScanner.scan(
+                    kiroHome: home,
+                    cache: &cache,
+                    accountLogsRoot: RuntimeEnvironment.isRunningTests
+                        ? nil
+                        : NSHomeDirectory() + "/Library/Application Support/Kiro/logs",
+                    accountProfile: accountProfile,
+                    liveCurrentUsage: liveCurrentUsage
+                )
                 return (snapshot, cache)
             }.value
             guard !Task.isCancelled, let self else { return }

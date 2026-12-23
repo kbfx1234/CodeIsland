@@ -13,8 +13,9 @@ public struct KiroUsageTotals: Equatable, Sendable {
     }
 }
 
-/// Aggregates credit usage from Kiro's local session records. This is local
-/// activity, not the account quota returned by Kiro's interactive `/usage`.
+/// Aggregates Kiro credit usage from account snapshots when available, with
+/// local session records as a fallback. Account snapshots cover all accounts
+/// represented by Kiro's IDE logs, not only the currently active account.
 public enum KiroUsageScanner {
     public static let sparklineHours = 12
 
@@ -74,16 +75,29 @@ public enum KiroUsageScanner {
 
     public static func scan(
         kiroHome: String = NSHomeDirectory() + "/.kiro",
-        now: Date = Date()
+        now: Date = Date(),
+        accountLogsRoot: String? = nil,
+        accountProfile: String? = nil,
+        liveCurrentUsage: Double? = nil
     ) -> Snapshot {
         var cache = FileCache()
-        return scan(kiroHome: kiroHome, now: now, cache: &cache)
+        return scan(
+            kiroHome: kiroHome,
+            now: now,
+            cache: &cache,
+            accountLogsRoot: accountLogsRoot,
+            accountProfile: accountProfile,
+            liveCurrentUsage: liveCurrentUsage
+        )
     }
 
     public static func scan(
         kiroHome: String = NSHomeDirectory() + "/.kiro",
         now: Date = Date(),
-        cache: inout FileCache
+        cache: inout FileCache,
+        accountLogsRoot: String? = nil,
+        accountProfile: String? = nil,
+        liveCurrentUsage: Double? = nil
     ) -> Snapshot {
         let fiveHoursAgo = now.addingTimeInterval(-5 * 3600)
         let midnight = Calendar.current.startOfDay(for: now)
@@ -156,7 +170,7 @@ public enum KiroUsageScanner {
             }
         }
         cache.files = cache.files.filter { activePaths.contains($0.key) }
-        return Snapshot(
+        let localSnapshot = Snapshot(
             last5h: last5h,
             today: today,
             hourlyCredits: hourly,
@@ -165,6 +179,126 @@ public enum KiroUsageScanner {
             unreadableFiles: unreadableFiles,
             scannedCLIFiles: scannedCLIFiles
         )
+        guard let accountLogsRoot,
+              let accountSnapshot = scanAccountLogs(
+                  root: accountLogsRoot,
+                  now: now,
+                  accountProfile: accountProfile,
+                  liveCurrentUsage: liveCurrentUsage
+              ) else {
+            return localSnapshot
+        }
+        return accountSnapshot
+    }
+
+    /// Reconstructs account-wide time-window usage from Kiro IDE's cumulative
+    /// GetUsageLimits snapshots. Kiro has no endpoint for today's or the last
+    /// five hours' total, but its IDE logs record cumulative usage per account.
+    /// Deltas are grouped by account identity so simultaneous accounts do not
+    /// overwrite or mix one another.
+    static func scanAccountLogs(
+        root: String,
+        now: Date,
+        accountProfile: String? = nil,
+        liveCurrentUsage: Double? = nil
+    ) -> Snapshot? {
+        let logRoot = URL(fileURLWithPath: root)
+        let files = FileManager.default.enumerator(at: logRoot, includingPropertiesForKeys: [.isRegularFileKey])
+        var records: [(account: String, timestamp: Date, usage: Double)] = []
+        while let url = files?.nextObject() as? URL {
+            guard url.lastPathComponent == "q-client.log",
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let lines = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            for line in lines.split(whereSeparator: \.isNewline) {
+                guard line.contains("GetUsageLimitsCommand"),
+                      let separator = line.range(of: " [info] ") else { continue }
+                let prefix = String(line[..<separator.lowerBound])
+                guard let timestamp = parseLogTimestamp(prefix), timestamp <= now,
+                      let data = String(line[separator.upperBound...]).data(using: .utf8),
+                      let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let output = envelope["output"] as? [String: Any],
+                      let breakdowns = output["usageBreakdownList"] as? [[String: Any]],
+                      let breakdown = breakdowns.first(where: { (($0["resourceType"] as? String)?.lowercased() == "credit") }),
+                      let usage = preciseNumber(breakdown, preciseKey: "currentUsageWithPrecision", fallbackKey: "currentUsage"),
+                      usage.isFinite, usage >= 0 else { continue }
+                let input = envelope["input"] as? [String: Any]
+                let user = (output["userInfo"] as? [String: Any])?["userId"] as? String
+                let profile = input?["profileArn"] as? String
+                guard accountProfile == nil || profile == accountProfile else { continue }
+                let account = [user, profile]
+                    .compactMap { $0 }
+                    .joined(separator: "|")
+                let identity = account.isEmpty ? "unknown" : account
+                records.append((identity, timestamp, usage))
+            }
+        }
+        guard !records.isEmpty else { return nil }
+
+        let fiveHoursAgo = now.addingTimeInterval(-5 * 3600)
+        let midnight = Calendar.current.startOfDay(for: now)
+        let sparklineStart = now.addingTimeInterval(-Double(sparklineHours) * 3600)
+        var last5h = KiroUsageTotals()
+        var today = KiroUsageTotals()
+        var hourly = [Double](repeating: 0, count: sparklineHours)
+        var accounted = false
+        for grouped in Dictionary(grouping: records, by: \.account).values {
+            var points = grouped.sorted { $0.timestamp < $1.timestamp }
+            if let liveCurrentUsage,
+               liveCurrentUsage.isFinite,
+               let last = points.last,
+               liveCurrentUsage > last.usage {
+                points.append((
+                    account: last.account,
+                    timestamp: now,
+                    usage: liveCurrentUsage
+                ))
+            }
+            for pair in zip(points, points.dropFirst()) {
+                let delta = pair.1.usage - pair.0.usage
+                guard delta.isFinite, delta > 0 else { continue }
+                accounted = true
+                let timestamp = pair.1.timestamp
+                // A cumulative jump whose previous sample predates a window
+                // cannot be assigned to that window. Counting the full delta
+                // would turn yesterday's usage into today's usage.
+                if pair.0.timestamp >= fiveHoursAgo { last5h.add(credits: delta) }
+                if pair.0.timestamp >= midnight { today.add(credits: delta) }
+                let hoursAgo = Int(now.timeIntervalSince(timestamp) / 3600)
+                if pair.0.timestamp >= sparklineStart,
+                   hoursAgo >= 0, hoursAgo < sparklineHours {
+                    hourly[sparklineHours - 1 - hoursAgo] += delta
+                }
+            }
+        }
+        guard accounted else { return nil }
+        return Snapshot(
+            last5h: last5h,
+            today: today,
+            hourlyCredits: hourly,
+            scannedAt: now,
+            scannedFiles: records.count,
+            unreadableFiles: 0,
+            scannedCLIFiles: 0
+        )
+    }
+
+    private static func parseLogTimestamp(_ prefix: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter.date(from: prefix)
+    }
+
+    private static func preciseNumber(
+        _ value: [String: Any], preciseKey: String, fallbackKey: String
+    ) -> Double? {
+        if let number = value[preciseKey] as? NSNumber { return number.doubleValue }
+        if let number = value[fallbackKey] as? NSNumber { return number.doubleValue }
+        if let string = value[preciseKey] as? String { return Double(string) }
+        if let string = value[fallbackKey] as? String { return Double(string) }
+        return nil
     }
 
     private static func parseCLIUsage(_ data: Data) -> [CachedUsage]? {
