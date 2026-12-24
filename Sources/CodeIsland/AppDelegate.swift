@@ -71,6 +71,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak appState] in
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 appState?.refreshClaudeUsageIfStale()
+                // Kiro's 5-hour and today figures are measured between samples
+                // of the account total, so sampling starts with the app.
+                if UserDefaults.standard.bool(forKey: SettingsKey.showUsageStats),
+                   SessionDiscovery.kiroUsageWatchRoot() != nil {
+                    KiroAccountUsageStore.shared.startAutoRefresh()
+                }
             }
         }
 

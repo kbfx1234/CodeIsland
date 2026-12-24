@@ -338,8 +338,9 @@ final class AppState {
     /// Local-transcript token usage shown in the session-list footer.
     /// Refreshed lazily on panel expansion (no resident timer, no API calls).
     var claudeUsage: ClaudeUsageScanner.Snapshot?
-    /// Kiro credits across the account snapshots available on this Mac, with
-    /// local session records as a fallback when no account logs exist.
+    /// Kiro credits in the last 5 hours and today: the growth of the active
+    /// account's sampled billing total, or this Mac's session records while
+    /// the total is not being sampled.
     var kiroUsage: KiroUsageScanner.Snapshot?
     /// Subscription rate limits (5h / weekly) from Anthropic — opt-in, network.
     let claudeQuota = ClaudeQuotaMonitor()
@@ -1601,12 +1602,15 @@ final class AppState {
             return
         }
         let cacheCopy = kiroUsageFileCache
-        let accountProfile = KiroAccountUsageStore.activeProfileARN()
-        let liveCurrentUsage = KiroAccountUsageStore.shared.snapshot?.currentUsage
+        let accountSamples = KiroAccountUsageStore.shared.history.samples
         kiroUsageScanInFlight = true
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 var cache = cacheCopy
+                // A read of Kiro CLI's database may wait on its lock.
+                let accountProfile = RuntimeEnvironment.isRunningTests
+                    ? nil
+                    : KiroAccountUsageStore.activeProfileARN()
                 let snapshot = KiroUsageScanner.scan(
                     kiroHome: home,
                     cache: &cache,
@@ -1614,12 +1618,12 @@ final class AppState {
                         ? nil
                         : NSHomeDirectory() + "/Library/Application Support/Kiro/logs",
                     accountProfile: accountProfile,
-                    liveCurrentUsage: liveCurrentUsage
+                    accountSamples: accountSamples
                 )
                 return (snapshot, cache)
             }.value
             guard !Task.isCancelled, let self else { return }
-            if self.kiroUsage?.last5h != result.0.last5h || self.kiroUsage?.today != result.0.today {
+            if !result.0.showsSameFigures(as: self.kiroUsage) {
                 self.kiroUsage = result.0
             }
             self.kiroUsageFileCache = result.1

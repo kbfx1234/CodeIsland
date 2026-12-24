@@ -90,4 +90,35 @@ final class KiroAccountUsageStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot?.currentUsage ?? 0, 5415.95, accuracy: 0.0001)
         XCTAssertNil(store.error)
     }
+
+    func testLiveReadsAreKeptAsSamplesAcrossLaunchesButCacheReadsAreNot() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("kiro-account-usage.json").path
+        let live = KiroAccountUsageSnapshot(
+            currentUsage: 3941.10, usageLimit: 2000, percentageUsed: 197, currentOverages: 1941.10,
+            resetAt: nil, fetchedAt: Date()
+        )
+        let store = KiroAccountUsageStore(
+            dataReader: { nil }, liveReader: { live }, profileReader: { "arn:profile/shared" }, historyPath: path
+        )
+        store.refresh()
+        await waitUntil("live snapshot") { store.snapshot == live }
+        XCTAssertEqual(store.history.samples(for: "arn:profile/shared").map(\.usage), [3941.10])
+
+        await waitUntil("history written") { FileManager.default.fileExists(atPath: path) }
+        let reopened = KiroAccountUsageStore(historyPath: path)
+        XCTAssertEqual(reopened.history.samples(for: "arn:profile/shared").map(\.usage), [3941.10])
+
+        let cacheData = try JSONSerialization.data(withJSONObject: [
+            "kiro.resourceNotifications.usageState": [
+                "usageBreakdowns": [["type": "CREDIT", "currentUsage": 10, "usageLimit": 50,
+                                     "resetDate": "2026-10-01T00:00:00Z"]],
+            ],
+        ])
+        let cached = KiroAccountUsageStore(dataReader: { cacheData }, profileReader: { "arn:profile/shared" })
+        cached.refresh()
+        await waitUntil("cache snapshot") { cached.snapshot != nil }
+        XCTAssertTrue(cached.history.samples.isEmpty)
+    }
 }

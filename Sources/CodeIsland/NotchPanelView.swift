@@ -4086,9 +4086,7 @@ private struct SessionListFooter: View {
 
     var body: some View {
         let usage = UsageFooterText.shownUsage(appState.claudeUsage, enabled: showUsageStats)
-        let kiroUsage = appState.kiroUsage.flatMap {
-            $0.last5h.isEmpty && $0.today.isEmpty ? nil : $0
-        }
+        let kiroUsage = appState.kiroUsage.flatMap { $0.hasDisplayableUsage ? $0 : nil }
         let snapshot = appState.claudeQuota.snapshot
         let error = appState.claudeQuota.lastError
         let content = SessionListFooterContent.resolve(
@@ -4197,6 +4195,7 @@ private struct SessionListFooter: View {
                     .onAppear {
                         if showUsageStats {
                             appState.refreshKiroUsage()
+                            kiroAccount.startAutoRefresh()
                             kiroAccount.refreshOnExpansion()
                         }
                         if ConfigInstaller.cliExists(source: "codex") {
@@ -4323,8 +4322,8 @@ private struct KiroUsageFooterLine: View {
     private var local: (last5h: String, today: String)? {
         guard let usage else { return nil }
         return (
-            String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(usage.last5h.credits)),
-            String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(usage.today.credits))
+            String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatWindow(usage.last5h, coverage: usage.last5hCoverage)),
+            String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatWindow(usage.today, coverage: usage.todayCoverage))
         )
     }
 
@@ -4334,8 +4333,10 @@ private struct KiroUsageFooterLine: View {
             let label = l10n[isUsingCache ? "kiro_billing_cache" : "kiro_billing_usage"]
             lines.append("\(label) · \(format(account.currentUsage))/\(format(account.usageLimit)) credits")
         }
-        if let local {
-            lines.append("\(l10n["kiro_local_usage"]) · \(local.last5h) · \(local.today)")
+        if let local, let usage {
+            let label = l10n[usage.source == .accountTotal ? "kiro_account_window_usage" : "kiro_local_usage"]
+            lines.append("\(label) · \(local.last5h) · \(local.today)")
+            if let help = KiroUsageText.help(usage, l10n: l10n) { lines.append(help) }
         }
         return lines.joined(separator: "\n")
     }

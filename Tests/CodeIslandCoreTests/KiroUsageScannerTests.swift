@@ -194,66 +194,185 @@ final class KiroUsageScannerTests: XCTestCase {
         XCTAssertEqual(KiroUsageScanner.scan(kiroHome: root.path, now: now, cache: &cache).last5h.credits, 12)
     }
 
-    func testAccountLogsAggregateCumulativeDeltasPerAccount() throws {
+    private func sample(_ profile: String, _ time: Date, _ usage: Double) -> KiroAccountUsageHistory.Sample {
+        KiroAccountUsageHistory.Sample(profile: profile, timestamp: time, usage: usage)
+    }
+
+    private func today(_ hour: Int, _ minute: Int = 0) -> Date {
+        Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date())!
+    }
+
+    func testAccountSamplesReplaceLocalRecordsAndSplitShortSpansAtWindowStart() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let messages = root.appendingPathComponent("sessions/a/messages.jsonl")
+        try FileManager.default.createDirectory(at: messages.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = today(17)
+        try line(id: "mine", at: now.addingTimeInterval(-600), usage: 1).write(to: messages, atomically: true, encoding: .utf8)
+
+        let snapshot = KiroUsageScanner.scan(kiroHome: root.path, now: now, accountProfile: "active", accountSamples: [
+            sample("active", today(11, 55), 100),
+            // 10 minutes across the 5-hour window's start: half counts.
+            sample("active", today(12, 5), 110),
+            sample("active", today(14), 150),
+            sample("active", today(16, 58), 200),
+            sample("other", today(13), 9000),
+            sample("other", today(16, 59), 9500),
+        ])
+
+        XCTAssertEqual(snapshot.source, .accountTotal)
+        XCTAssertEqual(snapshot.last5h.credits, 95, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5hCoverage, .complete)
+        // Nothing was sampled between midnight and 11:55.
+        XCTAssertEqual(snapshot.today.credits, 100, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.todayCoverage, .partial)
+        XCTAssertEqual(KiroUsageScanner.formatWindow(snapshot.last5h, coverage: snapshot.last5hCoverage), "95")
+        XCTAssertEqual(KiroUsageScanner.formatWindow(snapshot.today, coverage: snapshot.todayCoverage), "≥100")
+    }
+
+    func testLongGapAcrossWindowStartIsNotAttributedToTheWindow() throws {
+        // Yesterday's last sample, then sampling resumed this morning: when in
+        // the gap the 496 credits were used is unknown.
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today(16, 41))!
+        let now = today(11, 47)
+        let snapshot = try XCTUnwrap(KiroUsageScanner.accountSnapshot(points: [
+            (yesterday, 3444.95),
+            (today(11, 40), 3941.10),
+            (today(11, 45), 3950.00),
+        ], now: now))
+
+        XCTAssertEqual(snapshot.today.credits, 8.9, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.todayCoverage, .partial)
+        XCTAssertEqual(snapshot.last5h.credits, 8.9, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5hCoverage, .partial)
+        XCTAssertTrue(snapshot.hasDisplayableUsage)
+    }
+
+    func testFirstSampleShowsPendingWindowsInsteadOfDisappearing() throws {
+        let now = today(11, 47)
+        let snapshot = try XCTUnwrap(KiroUsageScanner.accountSnapshot(points: [
+            (now.addingTimeInterval(-60), 3941.10),
+        ], now: now))
+
+        XCTAssertEqual(snapshot.last5hCoverage, .pending)
+        XCTAssertEqual(snapshot.todayCoverage, .pending)
+        XCTAssertTrue(snapshot.last5h.isEmpty && snapshot.today.isEmpty)
+        XCTAssertTrue(snapshot.hasDisplayableUsage)
+        XCTAssertEqual(KiroUsageScanner.formatWindow(snapshot.today, coverage: snapshot.todayCoverage), "—")
+    }
+
+    func testAccountTotalNotSampledRecentlyFallsBackToLocalRecords() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let messages = root.appendingPathComponent("sessions/a/messages.jsonl")
+        try FileManager.default.createDirectory(at: messages.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = today(17)
+        try line(id: "mine", at: now.addingTimeInterval(-600), usage: 1.5).write(to: messages, atomically: true, encoding: .utf8)
+
+        let snapshot = KiroUsageScanner.scan(kiroHome: root.path, now: now, accountProfile: "active", accountSamples: [
+            sample("active", today(13), 100),
+            sample("active", today(14), 150),
+        ])
+
+        XCTAssertEqual(snapshot.source, .localRecords)
+        XCTAssertEqual(snapshot.last5h.credits, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5hCoverage, .complete)
+    }
+
+    func testFallInTotalIsNotCountedAndLeavesALowerBound() throws {
+        let now = today(17)
+        let snapshot = try XCTUnwrap(KiroUsageScanner.accountSnapshot(points: [
+            (today(11, 58), 3895),
+            (today(12, 3), 3900),
+            (today(14), 3990),
+            // A new billing cycle started.
+            (today(15), 20),
+            (today(16, 58), 50),
+        ], now: now))
+
+        XCTAssertEqual(snapshot.last5h.credits, 123, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5hCoverage, .partial)
+    }
+
+    func testRoundedLiveTotalAfterPreciseLogTotalIsNotAFall() throws {
+        let now = today(17)
+        let snapshot = try XCTUnwrap(KiroUsageScanner.accountSnapshot(points: [
+            (today(11, 58), 3444.9512),
+            (today(12, 3), 3444.95),
+            (today(16, 58), 3460),
+        ], now: now))
+
+        XCTAssertEqual(snapshot.last5h.credits, 15.05, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.last5hCoverage, .complete)
+    }
+
+    func testStaleLastSampleLeavesALowerBound() throws {
+        let now = today(17)
+        let snapshot = try XCTUnwrap(KiroUsageScanner.accountSnapshot(points: [
+            (today(11, 58), 100),
+            (today(12, 3), 101),
+            (today(16, 40), 150),
+        ], now: now))
+
+        XCTAssertEqual(snapshot.last5hCoverage, .partial)
+    }
+
+    func testIDELogSamplesJoinHistoryForTheActiveProfileOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone.current
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        let now = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date())!
-        func row(_ time: Date, account: String, usage: Double) -> String {
-            let stamp = formatter.string(from: time)
-            return "\(stamp) [info] " + "{\"commandName\":\"GetUsageLimitsCommand\",\"input\":{\"profileArn\":\"\(account)\"},\"output\":{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":\(usage)}],\"userInfo\":{\"userId\":\"\(account)-user\"}}}"
+        func row(_ time: Date, profile: String, usage: Double) -> String {
+            "\(formatter.string(from: time)) [info] " + "{\"commandName\":\"GetUsageLimitsCommand\",\"input\":{\"profileArn\":\"\(profile)\"},\"output\":{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":\(usage)}],\"userInfo\":{\"userId\":\"u\"}}}"
         }
+        let now = today(17)
         let log = root.appendingPathComponent("20261223T000000/window1/exthost/kiro.kiroAgent/q-client.log")
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let content = [
-            row(now.addingTimeInterval(-8 * 3600), account: "a", usage: 100),
-            row(now.addingTimeInterval(-4 * 3600), account: "a", usage: 125),
-            row(now.addingTimeInterval(-2 * 3600), account: "a", usage: 150),
-            row(now.addingTimeInterval(-4 * 3600), account: "b", usage: 200),
-            row(now.addingTimeInterval(-2 * 3600), account: "b", usage: 210),
-            row(now.addingTimeInterval(-2 * 3600), account: "b", usage: 210),
-        ].joined(separator: "\n")
-        try content.write(to: log, atomically: true, encoding: .utf8)
+        try [
+            row(today(12, 30), profile: "active", usage: 120),
+            row(today(12, 40), profile: "other", usage: 9000),
+        ].joined(separator: "\n").write(to: log, atomically: true, encoding: .utf8)
+        // Last written two days ago: cannot reach today's windows.
+        let old = root.appendingPathComponent("20261221T000000/window1/exthost/kiro.kiroAgent/q-client.log")
+        try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try row(today(12, 35), profile: "active", usage: 1).write(to: old, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-48 * 3600)], ofItemAtPath: old.path
+        )
 
-        let snapshot = try XCTUnwrap(KiroUsageScanner.scanAccountLogs(root: root.path, now: now))
-        XCTAssertEqual(snapshot.last5h.credits, 35, accuracy: 0.0001)
-        XCTAssertEqual(snapshot.today.credits, 60, accuracy: 0.0001)
+        let snapshot = KiroUsageScanner.scan(
+            kiroHome: root.appendingPathComponent("missing").path,
+            now: now,
+            accountLogsRoot: root.path,
+            accountProfile: "active",
+            accountSamples: [sample("active", today(12, 20), 100), sample("active", today(16, 58), 150)]
+        )
+
+        XCTAssertEqual(snapshot.source, .accountTotal)
+        XCTAssertEqual(snapshot.last5h.credits, 50, accuracy: 0.0001)
         XCTAssertEqual(snapshot.last5h.turnCount, 2)
     }
 
-    func testAccountLogsFilterToActiveProfileAndIncludeLiveCumulativeUsage() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        let now = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date())!
-        func row(_ time: Date, profile: String, user: String, usage: Double) -> String {
-            let stamp = formatter.string(from: time)
-            return "\(stamp) [info] " + "{\"commandName\":\"GetUsageLimitsCommand\",\"input\":{\"profileArn\":\"\(profile)\"},\"output\":{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":\(usage)}],\"userInfo\":{\"userId\":\"\(user)\"}}}"
-        }
-        let log = root.appendingPathComponent("window/exthost/kiro.kiroAgent/q-client.log")
-        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let content = [
-            row(now.addingTimeInterval(-4 * 3600), profile: "active", user: "a", usage: 3300),
-            row(now.addingTimeInterval(-2 * 3600), profile: "active", user: "a", usage: 3400),
-            row(now.addingTimeInterval(-2 * 3600), profile: "other", user: "b", usage: 9000),
-        ].joined(separator: "\n")
-        try content.write(to: log, atomically: true, encoding: .utf8)
+    func testHistoryKeepsProfilesApartAndDropsCloseAndExpiredSamples() throws {
+        let now = today(17)
+        var history = KiroAccountUsageHistory()
+        XCTAssertTrue(history.record(profile: "a", usage: 1, at: now.addingTimeInterval(-49 * 3600)))
+        XCTAssertTrue(history.record(profile: "a", usage: 10, at: now.addingTimeInterval(-120)))
+        XCTAssertTrue(history.record(profile: "b", usage: 99, at: now.addingTimeInterval(-100)))
+        XCTAssertFalse(history.record(profile: "a", usage: 11, at: now.addingTimeInterval(-90)))
+        XCTAssertFalse(history.record(profile: "a", usage: .nan, at: now))
+        XCTAssertTrue(history.record(profile: "a", usage: 12, at: now))
 
-        let snapshot = try XCTUnwrap(KiroUsageScanner.scanAccountLogs(
-            root: root.path,
-            now: now,
-            accountProfile: "active",
-            liveCurrentUsage: 3500
-        ))
-        XCTAssertEqual(snapshot.last5h.credits, 200, accuracy: 0.0001)
-        XCTAssertEqual(snapshot.today.credits, 200, accuracy: 0.0001)
+        XCTAssertEqual(history.samples(for: "a").map(\.usage), [10, 12])
+        XCTAssertEqual(history.samples(for: "b").map(\.usage), [99])
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(KiroAccountUsageHistory.self, from: encoder.encode(history))
+        XCTAssertEqual(decoded.samples.map(\.usage), history.samples.map(\.usage))
     }
 }

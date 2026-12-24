@@ -364,9 +364,31 @@ struct UnifiedQuotaProvider: Identifiable {
     let localSummary: String?
     let isStale: Bool
     let statusMessage: String?
+    /// Explains `localSummary` on hover when its figures need it.
+    var localSummaryHelp: String? = nil
 
     var peakPercent: Double? {
         windows.map(\.percent).max()
+    }
+}
+
+/// The Kiro 5-hour and today figures as text, shared by the footer and the
+/// detail panel.
+enum KiroUsageText {
+    static func summary(_ usage: KiroUsageScanner.Snapshot, l10n: L10n) -> String {
+        String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatWindow(usage.last5h, coverage: usage.last5hCoverage))
+            + " · "
+            + String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatWindow(usage.today, coverage: usage.todayCoverage))
+    }
+
+    /// Where the figures come from and, when they are not exact, why.
+    static func help(_ usage: KiroUsageScanner.Snapshot, l10n: L10n) -> String? {
+        guard usage.source == .accountTotal else { return nil }
+        var lines = [l10n["kiro_account_window_source"]]
+        let coverages = [usage.last5hCoverage, usage.todayCoverage]
+        if coverages.contains(.partial) { lines.append(l10n["kiro_window_partial_hint"]) }
+        if coverages.contains(.pending) { lines.append(l10n["kiro_window_pending_hint"]) }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -515,7 +537,9 @@ enum UnifiedQuotaBuilder {
         }
 
         // 3. Kiro
-        let hasKiroLocal = showUsageStats && kiroUsage.map { !($0.last5h.isEmpty && $0.today.isEmpty) } == true
+        let hasKiroLocal = showUsageStats && kiroUsage?.hasDisplayableUsage == true
+        let kiroLocalText = kiroUsage.map { KiroUsageText.summary($0, l10n: l10n) }
+        let kiroLocalHelp = kiroUsage.flatMap { KiroUsageText.help($0, l10n: l10n) }
         if showUsageStats, let account = kiroAccount {
             let subtitle = String(
                 format: l10n["kiro_usage_account"],
@@ -532,11 +556,7 @@ enum UnifiedQuotaBuilder {
                 isSurplus: false,
                 customSubtitle: subtitle
             )
-            let localText: String? = hasKiroLocal ? kiroUsage.map { u in
-                String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(u.last5h.credits))
-                    + " · "
-                    + String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(u.today.credits))
-            } : nil
+            let localText: String? = hasKiroLocal ? kiroLocalText : nil
             providers.append(UnifiedQuotaProvider(
                 id: "kiro",
                 name: "Kiro",
@@ -547,12 +567,10 @@ enum UnifiedQuotaBuilder {
                 innerRingWindow: nil,
                 localSummary: localText,
                 isStale: kiroIsUsingCache,
-                statusMessage: kiroIsUsingCache ? l10n["kiro_billing_cache"] : nil
+                statusMessage: kiroIsUsingCache ? l10n["kiro_billing_cache"] : nil,
+                localSummaryHelp: hasKiroLocal ? kiroLocalHelp : nil
             ))
-        } else if hasKiroLocal, let u = kiroUsage {
-            let localText = String(format: l10n["kiro_usage_local_5h"], KiroUsageScanner.formatCredits(u.last5h.credits))
-                + " · "
-                + String(format: l10n["kiro_usage_local_today"], KiroUsageScanner.formatCredits(u.today.credits))
+        } else if hasKiroLocal, let localText = kiroLocalText {
             providers.append(UnifiedQuotaProvider(
                 id: "kiro",
                 name: "Kiro",
@@ -563,7 +581,8 @@ enum UnifiedQuotaBuilder {
                 innerRingWindow: nil,
                 localSummary: localText,
                 isStale: false,
-                statusMessage: nil
+                statusMessage: nil,
+                localSummaryHelp: kiroLocalHelp
             ))
         }
 
@@ -750,6 +769,7 @@ struct UnifiedQuotaDetailPanel: View {
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.48))
                         .lineLimit(1)
+                        .help(provider.localSummaryHelp ?? "")
                 }
             }
 
